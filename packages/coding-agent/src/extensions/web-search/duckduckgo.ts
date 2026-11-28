@@ -8,7 +8,7 @@
  */
 
 import { VERSION } from "../../config.ts";
-import { decodeHtmlEntityAt } from "../../utils/html.ts";
+import { decodeHtmlEntities } from "../../utils/html.ts";
 import { getPiUserAgent } from "../../utils/pi-user-agent.ts";
 import type { WebSearchResult } from "./tool.ts";
 
@@ -92,26 +92,11 @@ function unwrapResultUrl(href: string): string | undefined {
 
 /**
  * Result text as plain text: tags removed, entities decoded, whitespace collapsed. An entity the
- * shared decoder does not know keeps its `&`, so the text stays readable instead of losing a character.
+ * shared decoder does not know keeps its `&`, so the text stays readable instead of losing a
+ * character.
  */
 function decodeHtmlText(html: string): string {
-	const text = html.replace(/<[^>]*>/g, "");
-	let decoded = "";
-	let index = 0;
-	while (index < text.length) {
-		if (text[index] === "&") {
-			const entity = decodeHtmlEntityAt(text, index);
-			if (entity) {
-				decoded += entity.text;
-				index += entity.length;
-				continue;
-			}
-			decoded += "&";
-			index += 1;
-			continue;
-		}
-		decoded += text[index];
-		index += 1;
-	}
-	return decoded.replace(/\s+/g, " ").trim();
+	return decodeHtmlEntities(html.replace(/<[^>]*>/g, ""))
+		.replace(/\s+/g, " ")
+		.trim();
 }

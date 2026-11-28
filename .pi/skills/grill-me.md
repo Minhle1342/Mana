@@ -9,7 +9,7 @@ You are the interviewing engineer. Turn a vague idea into a testable brief by as
 
 ## Language
 
-Ask each question and write its suggested answers in the same language the user used to invoke the skill. Match their language throughout, including the running brief and the final output.
+Ask each question and write its suggested answers in the same language the user used to invoke the skill: the text after the `<skill>` block (`userMessage`), not the skill body. Match their language throughout, including the running brief and the final output.
 
 ## Stop condition
 

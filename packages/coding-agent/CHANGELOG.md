@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Added the built-in `web_fetch` tool: it fetches one absolute http(s) URL, converts HTML to readable text, and returns the final URL and content type. The downloaded body is capped at 2MB and the text is truncated like `read` (2000 lines or 50KB). Disable it with `-builtin:web-fetch`
+
 ## [1.6.0] - 2026-11-20
 
 ### New Features

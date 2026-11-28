@@ -3,6 +3,7 @@ import codemodeExtension from "./codemode/index.ts";
 import llamaExtension from "./llama/index.ts";
 import mcpExtension from "./mcp/index.ts";
 import toolSearchExtension from "./tool-search/index.ts";
+import webFetchExtension from "./web-fetch/index.ts";
 import webSearchExtension from "./web-search/index.ts";
 
 export const builtInExtensions: InlineExtension[] = [
@@ -13,4 +14,5 @@ export const builtInExtensions: InlineExtension[] = [
 	{ name: "tool-search", factory: toolSearchExtension, replaceable: true, builtin: true },
 	{ name: "mcp", factory: mcpExtension, replaceable: true, builtin: true },
 	{ name: "web-search", factory: webSearchExtension, replaceable: true, builtin: true },
+	{ name: "web-fetch", factory: webFetchExtension, replaceable: true, builtin: true },
 ];
