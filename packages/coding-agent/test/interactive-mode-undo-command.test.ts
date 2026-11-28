@@ -17,6 +17,8 @@ function createInstance(
 		branch?: unknown[];
 		leafId?: string | null;
 		isStreaming?: boolean;
+		isCompacting?: boolean;
+		isBashRunning?: boolean;
 		undoToCheckpoint?: ReturnType<typeof vi.fn>;
 		revertUndo?: ReturnType<typeof vi.fn>;
 		getRevertLeafId?: ReturnType<typeof vi.fn>;
@@ -45,8 +47,8 @@ function createInstance(
 				getLeafId: () => options.leafId ?? null,
 			},
 			isStreaming: options.isStreaming ?? false,
-			isCompacting: false,
-			isBashRunning: false,
+			isCompacting: options.isCompacting ?? false,
+			isBashRunning: options.isBashRunning ?? false,
 			navigateTree,
 			checkpointManager: { undoToCheckpoint, revertUndo, getRevertLeafId },
 		},
@@ -199,6 +201,52 @@ describe("InteractiveMode /undo and /revert commands", () => {
 		expect(fakes.showWarning).toHaveBeenCalledWith("Wait for the current response to finish before undoing.");
 	});
 
+	it("rejects /undo while compaction is running", async () => {
+		const fakes = createInstance({ branch: [userEntry("u1", "one")], isCompacting: true });
+
+		await fakes.instance.defaultEditor.onSubmit("/undo");
+
+		expect(fakes.setText).toHaveBeenCalledWith("");
+		expect(fakes.undoToCheckpoint).not.toHaveBeenCalled();
+		expect(fakes.showWarning).toHaveBeenCalledWith("Wait for compaction to finish before undoing.");
+	});
+
+	it("rejects /undo while a bash command is running", async () => {
+		const fakes = createInstance({ branch: [userEntry("u1", "one")], isBashRunning: true });
+
+		await fakes.instance.defaultEditor.onSubmit("/undo");
+
+		expect(fakes.setText).toHaveBeenCalledWith("");
+		expect(fakes.undoToCheckpoint).not.toHaveBeenCalled();
+		expect(fakes.showWarning).toHaveBeenCalledWith("Wait for the running command to finish before undoing.");
+	});
+
+	it("warns without undoing when the turn is not a number", async () => {
+		const fakes = createInstance({ branch: [userEntry("u1", "one")] });
+
+		await fakes.instance.defaultEditor.onSubmit("/undo abc");
+
+		expect(fakes.showWarning).toHaveBeenCalledWith("No user message found for turn abc.");
+		expect(fakes.undoToCheckpoint).not.toHaveBeenCalled();
+		expect(fakes.navigateTree).not.toHaveBeenCalled();
+	});
+
+	it("shows an error and does not navigate when /undo fails", async () => {
+		const fakes = createInstance({
+			branch: [userEntry("u1", "one")],
+			leafId: "leaf-1",
+			undoToCheckpoint: vi.fn(async () => {
+				throw new Error("checkpoint broken");
+			}),
+		});
+
+		await fakes.instance.defaultEditor.onSubmit("/undo");
+
+		expect(fakes.showError).toHaveBeenCalledWith("Failed to undo: checkpoint broken");
+		expect(fakes.navigateTree).not.toHaveBeenCalled();
+		expect(fakes.showStyledStatus).not.toHaveBeenCalled();
+	});
+
 	it("moves the conversation forward and shows the redo status on /revert", async () => {
 		const fakes = createInstance({
 			getRevertLeafId: vi.fn(() => "leaf-9"),
@@ -268,5 +316,36 @@ describe("InteractiveMode /undo and /revert commands", () => {
 
 		expect(fakes.showError).toHaveBeenCalledWith("Failed to revert: No active revert found");
 		expect(fakes.navigateTree).not.toHaveBeenCalled();
+	});
+
+	it("rejects /revert while agent is streaming", async () => {
+		const fakes = createInstance({ isStreaming: true });
+
+		await fakes.instance.defaultEditor.onSubmit("/revert");
+
+		expect(fakes.setText).toHaveBeenCalledWith("");
+		expect(fakes.revertUndo).not.toHaveBeenCalled();
+		expect(fakes.getRevertLeafId).not.toHaveBeenCalled();
+		expect(fakes.showWarning).toHaveBeenCalledWith("Wait for the current response to finish before reverting.");
+	});
+
+	it("rejects /revert while compaction is running", async () => {
+		const fakes = createInstance({ isCompacting: true });
+
+		await fakes.instance.defaultEditor.onSubmit("/revert");
+
+		expect(fakes.setText).toHaveBeenCalledWith("");
+		expect(fakes.revertUndo).not.toHaveBeenCalled();
+		expect(fakes.showWarning).toHaveBeenCalledWith("Wait for compaction to finish before reverting.");
+	});
+
+	it("rejects /revert while a bash command is running", async () => {
+		const fakes = createInstance({ isBashRunning: true });
+
+		await fakes.instance.defaultEditor.onSubmit("/revert");
+
+		expect(fakes.setText).toHaveBeenCalledWith("");
+		expect(fakes.revertUndo).not.toHaveBeenCalled();
+		expect(fakes.showWarning).toHaveBeenCalledWith("Wait for the running command to finish before reverting.");
 	});
 });

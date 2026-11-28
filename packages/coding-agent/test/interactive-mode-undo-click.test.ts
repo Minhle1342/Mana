@@ -79,4 +79,22 @@ describe("InteractiveMode click-to-undo", () => {
 		expect(undoToCheckpoint).toHaveBeenCalledWith(2, undefined);
 		expect(navigateTree).not.toHaveBeenCalled();
 	});
+
+	it("leaves the checkpoint untouched when the confirmation is declined", async () => {
+		const first: UserMessage = { role: "user", content: "one", timestamp: 1 };
+		const getCheckpointDiff = vi.fn(async () => ({ hasCheckpoint: true, added: 1, deleted: 0 }));
+		const undoToCheckpoint = vi.fn();
+		const navigateTree = vi.fn();
+		const instance = createInstance([userEntry("e1", first)], {
+			checkpointManager: { getCheckpointDiff, undoToCheckpoint },
+			navigateTree,
+		});
+		instance.showExtensionConfirm = vi.fn(async () => false);
+
+		await instance.showUndoModal(first);
+
+		expect(getCheckpointDiff).toHaveBeenCalledWith(1);
+		expect(undoToCheckpoint).not.toHaveBeenCalled();
+		expect(navigateTree).not.toHaveBeenCalled();
+	});
 });
