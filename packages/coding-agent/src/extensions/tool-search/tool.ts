@@ -289,8 +289,29 @@ export interface ToolSearchToolOptions {
 }
 
 /** Whether `tool_search` can load a tool with this exposure. */
-function isSearchable(exposure: ToolExposure): boolean {
+function isSearchableExposure(exposure: ToolExposure): boolean {
 	return exposure === "codemode" || exposure === "deferred";
+}
+
+/** A tool the ranker can search: exactly the fields {@link createToolSearchDocument} reads. */
+export type ToolSearchCandidate = Pick<ToolInfo, "name" | "description" | "parameters"> & {
+	namespace?: ToolNamespace;
+};
+
+/**
+ * Rank `candidates` for `query`, best match first. The caller decides which candidates are searchable
+ * and not yet declared, so the same ranking serves the session tool and an isolated side loop.
+ */
+export function rankToolCandidates(
+	candidates: readonly ToolSearchCandidate[],
+	query: string,
+	limit: number,
+): ToolSearchMatch[] {
+	return new Bm25Ranker().rank(
+		query,
+		candidates.map((tool) => createToolSearchDocument(tool, tool.namespace)),
+		limit,
+	);
 }
 
 /**
@@ -303,14 +324,17 @@ function searchAndLoad(
 	limit: number,
 ): ToolSearchResultTool[] {
 	const active = tools.getActiveTools();
-	const candidates = tools.getAllTools().filter((tool) => isSearchable(tool.exposure) && !active.includes(tool.name));
-	const documents = candidates.map((tool) => createToolSearchDocument(tool, tool.namespace));
-	const matches = new Bm25Ranker().rank(query, documents, limit);
-	if (matches.length > 0) tools.setActiveTools([...active, ...matches.map((match) => match.name)]);
-	return matches.map((match) => ({
-		name: match.name,
-		description: candidates.find((tool) => tool.name === match.name)?.description ?? "",
-	}));
+	const activeNames = new Set(active);
+	const candidates = tools
+		.getAllTools()
+		.filter((tool) => isSearchableExposure(tool.exposure) && !activeNames.has(tool.name));
+	const byName = new Map(candidates.map((tool) => [tool.name, tool]));
+	const matches = rankToolCandidates(candidates, query, limit).flatMap((match) => {
+		const tool = byName.get(match.name);
+		return tool ? [tool] : [];
+	});
+	if (matches.length > 0) tools.setActiveTools([...active, ...matches.map((tool) => tool.name)]);
+	return matches.map((tool) => ({ name: tool.name, description: tool.description }));
 }
 
 /**

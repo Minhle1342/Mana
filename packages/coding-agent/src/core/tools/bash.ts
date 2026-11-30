@@ -322,13 +322,31 @@ export interface BashBackgroundController {
 	register: () => BashBackgroundHandle;
 	/** Requests backgrounding of the registered command and awaits its outcome. */
 	request: () => Promise<BashBackgroundOutcome | { status: "no-command" }>;
+	/**
+	 * Runs `fn` with registrations ignored, so a side run leaves the slot on the command the user is
+	 * watching. The current registration and its Alt+G request keep working while suspended.
+	 */
+	suspend: <T>(fn: () => Promise<T>) => Promise<T>;
+}
+
+/** A registration that never reaches the slot, used while the controller is suspended. */
+function unregisteredBackgroundHandle(): BashBackgroundHandle {
+	return {
+		request: () => {},
+		detach: new Promise<void>(() => {}),
+		requested: () => false,
+		settle: () => {},
+		outcome: new Promise<BashBackgroundOutcome>(() => {}),
+	};
 }
 
 /** Single-slot background registry: the most recently started shell tool command wins. */
 export function createBashBackgroundController(): BashBackgroundController {
 	let current: BashBackgroundHandle | undefined;
+	let suspended = 0;
 	return {
 		register: () => {
+			if (suspended > 0) return unregisteredBackgroundHandle();
 			let requested = false;
 			let resolveDetach: () => void = () => {};
 			let settleOutcome: (outcome: BashBackgroundOutcome) => void = () => {};
@@ -357,6 +375,14 @@ export function createBashBackgroundController(): BashBackgroundController {
 			if (!current) return { status: "no-command" };
 			current.request();
 			return current.outcome;
+		},
+		suspend: async (fn) => {
+			suspended++;
+			try {
+				return await fn();
+			} finally {
+				suspended--;
+			}
 		},
 	};
 }

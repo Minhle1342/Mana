@@ -64,6 +64,7 @@ import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
+import { generateBtwAnswer } from "./btw.ts";
 import { generateBugReportSummary } from "./bug-report.ts";
 import type { CacheWarmer, CacheWarmingStatus } from "./cache-warmer.ts";
 import { CheckpointManager } from "./checkpoint-manager.ts";
@@ -172,6 +173,12 @@ import {
  * the runtime would take them as an explicit API key instead of the stored OAuth login (#11520).
  */
 const runtimeStreamFunctions = new WeakMap<StreamFn, ModelRuntime>();
+
+/**
+ * pi's own tools for reading and searching the workspace. Every tool the registry marks read-only is
+ * added to them, so an MCP or extension reader needs no name known here.
+ */
+const BTW_EXPLORE_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "bash", "powershell"]);
 
 /** Mark `streamFn` as resolving auth through `modelRuntime` on its own. */
 export function markRuntimeStreamFunction(streamFn: StreamFn, modelRuntime: ModelRuntime): void {
@@ -4607,6 +4614,54 @@ export class AgentSession {
 			retry: this.settingsManager.getRetrySettings(),
 			sessionId: this.sessionId,
 		});
+	}
+
+	/**
+	 * Answer a side question from the messages received so far, using callable exploration tools when
+	 * available. The snapshot, model, and stream are fixed at call time; the run leaves no session trace.
+	 */
+	async askBtw(question: string, options: { signal: AbortSignal }): Promise<string> {
+		const model = this.model;
+		if (!model) {
+			throw new Error("No model selected");
+		}
+		const auth = await this._getSummarizationRequestAuth(model, options.signal);
+		const { explore, searchable } = this._btwTools();
+		// Shell registrations go to the session's single Alt+G slot; a side run must not take it.
+		return this._bashBackground.suspend(() =>
+			generateBtwAnswer({
+				...auth,
+				question,
+				messages: [...this.messages],
+				signal: options.signal,
+				streamFn: this.agent.streamFunction,
+				retry: this.settingsManager.getRetrySettings(),
+				tools: explore,
+				searchableTools: searchable,
+				beforeToolCall: (context) => this._beforeToolCall(context),
+				afterToolCall: (context) => this._afterToolCall(context),
+			}),
+		);
+	}
+
+	/**
+	 * Side-question tools: pi's readers and shells plus every callable read-only tool, and the deferred
+	 * tools its own `tool_search` can load.
+	 */
+	private _btwTools(): { explore: AgentTool[]; searchable: AgentTool[] } {
+		const callable = new Map(this._getCallableTools().map((tool) => [tool.name, tool]));
+		const explore: AgentTool[] = [];
+		const searchable: AgentTool[] = [];
+		for (const info of this.getAllTools()) {
+			const tool = callable.get(info.name);
+			if (!tool) continue;
+			if (BTW_EXPLORE_TOOL_NAMES.has(info.name) || info.annotations?.readOnlyHint === true) {
+				explore.push(tool);
+			} else if (info.exposure === "codemode" || info.exposure === "deferred") {
+				searchable.push(tool);
+			}
+		}
+		return { explore, searchable };
 	}
 
 	// =========================================================================

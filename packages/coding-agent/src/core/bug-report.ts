@@ -5,7 +5,7 @@ import type { Api, Model, Provider, SimpleStreamOptions } from "@earendil-works/
 import { VERSION } from "../config.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { writeZipArchive } from "../utils/zip.ts";
-import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction/compaction.ts";
+import { completeSummarization, getSummarizationFailure, selectMessages } from "./compaction/compaction.ts";
 import { serializeConversation } from "./compaction/utils.ts";
 import type { CrashRecord } from "./crash-log.ts";
 import type { Extension } from "./extensions/types.ts";
@@ -298,19 +298,6 @@ Numbered list, as specific as the transcript allows.
 Tool calls involved, files touched, model behavior, anything else that helps a developer reproduce or locate the problem.
 
 Do not include file contents, secrets, or credentials from the transcript; refer to files by path only. Keep the report factual and concise.`;
-
-function selectMessages(messages: readonly AgentMessage[], tokenBudget: number): AgentMessage[] {
-	const selected: AgentMessage[] = [];
-	let tokens = 0;
-	for (let index = messages.length - 1; index >= 0; index--) {
-		const message = messages[index];
-		const next = estimateTokens(message);
-		if (selected.length > 0 && tokens + next > tokenBudget) break;
-		selected.push(message);
-		tokens += next;
-	}
-	return selected.reverse();
-}
 
 interface GenerateBugReportSummaryOptions {
 	messages: readonly AgentMessage[];

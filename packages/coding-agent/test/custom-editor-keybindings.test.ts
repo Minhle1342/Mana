@@ -4,9 +4,30 @@ import { defaultEditorTheme } from "../../tui/test/test-themes.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
+import { WorkingStatusIndicator } from "../src/modes/interactive/components/status-indicator.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 afterEach(() => {
 	setKeybindings(new KeybindingsManager());
+});
+
+describe("CustomEditor /btw status", () => {
+	it("shows the side-question spinner on the top border until it is cleared", () => {
+		initTheme("dark");
+		const ui = new TuiMainScreen(new VirtualTerminal());
+		const editor = new CustomEditor(ui, defaultEditorTheme, new KeybindingsManager(), { embedWorkingStatus: true });
+		editor.setWorkingStatusIndicator(new WorkingStatusIndicator(ui, "Working"));
+		editor.setBtwStatusIndicator(new WorkingStatusIndicator(ui, "Asking side question..."));
+
+		const topBorder = () => editor.render(120)[0] ?? "";
+		expect(topBorder()).toContain("Working");
+		expect(topBorder()).toContain("Asking side question");
+		expect(topBorder().indexOf("Working")).toBeLessThan(topBorder().indexOf("Asking side question"));
+
+		editor.setBtwStatusIndicator(undefined);
+		expect(topBorder()).toContain("Working");
+		expect(topBorder()).not.toContain("Asking side question");
+	});
 });
 
 describe("CustomEditor prompt history keybindings", () => {

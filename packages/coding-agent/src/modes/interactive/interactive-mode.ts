@@ -151,6 +151,7 @@ import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
+import { BtwAnswer } from "./components/btw-answer.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomEntryComponent } from "./components/custom-entry.ts";
@@ -228,6 +229,7 @@ interface Expandable {
 
 interface ActiveEditor extends EditorComponent {
 	getCursor?(): { line: number; col: number };
+	setBtwStatusIndicator?(indicator: StatusIndicator | undefined): void;
 }
 
 interface WorkingStatusEditor extends EditorComponent {
@@ -498,6 +500,16 @@ interface TabRetryUiState {
 	pendingRetry?: { attempt: number; maxAttempts: number; delayMs: number };
 }
 
+/** The one `/btw` question the UI tracks, from dispatch until its modal closes. */
+interface BtwRequest {
+	session: AgentSession;
+	controller: AbortController;
+	/** Leaf at dispatch; a result is dropped once the branch no longer contains it. */
+	leafId: string | null;
+	overlay?: OverlayHandle;
+	statusIndicator?: StatusIndicator;
+}
+
 /** Whether the active tab's session has nothing to show yet: no messages, chat lines, or running turn. */
 function startupSessionEmpty(
 	tabManager: Pick<SessionTabManager, "getActiveTab"> | undefined,
@@ -681,6 +693,7 @@ export class InteractiveMode {
 	/** The `/bug` hint is shown at most once per session so error output stays readable. */
 	private bugReportHintShown = false;
 	private installChangeWarningShown = false;
+	private btw: BtwRequest | undefined;
 
 	// Extension UI state
 	// Extension dialogs shown in the editor slot (select, confirm, input, editor, inline custom).
@@ -2388,6 +2401,7 @@ export class InteractiveMode {
 	private async rebindCurrentSession(options: { renderBeforeBind?: boolean } = {}): Promise<void> {
 		const session = this.session;
 
+		this.cancelBtw();
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.programStatus.reset();
@@ -4041,6 +4055,8 @@ export class InteractiveMode {
 			text = text.trim();
 			if (!text) return;
 
+			if (this.handleBtwCommand(text)) return;
+
 			// Handle commands
 			if (text === "/settings") {
 				this.showSettingsSelector();
@@ -5633,6 +5649,7 @@ export class InteractiveMode {
 	private async handleFollowUp(): Promise<void> {
 		const text = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
 		if (!text) return;
+		if (this.handleBtwCommand(text)) return;
 
 		// Queue input during compaction (extension commands execute immediately)
 		if (this.session.isCompacting) {
@@ -5660,6 +5677,94 @@ export class InteractiveMode {
 			this.editor.setText("");
 			this.editor.onSubmit(text);
 		}
+	}
+
+	/** Handle `/btw <question>`; false when the text is not a /btw command. */
+	private handleBtwCommand(text: string): boolean {
+		if (text !== "/btw" && !text.startsWith("/btw ")) return false;
+		const question = text.slice("/btw".length).trim();
+		if (!question) {
+			this.showWarning("Usage: /btw <question>");
+			return true;
+		}
+		if (this.btw) {
+			this.showStatus("A /btw question is already open");
+			return true;
+		}
+		const request: BtwRequest = {
+			session: this.session,
+			controller: new AbortController(),
+			leafId: this.session.sessionManager.getLeafId(),
+		};
+		this.btw = request;
+		this.editor.setText("");
+		const colorFn = isEmbeddedStatus(this.editor)
+			? (text: string) =>
+					(this.editor.borderColor ?? theme.getThinkingBorderColor(this.session.thinkingLevel || "off"))(text)
+			: undefined;
+		request.statusIndicator = new WorkingStatusIndicator(this.ui, "Asking side question...", undefined, colorFn);
+		this.setBtwStatusIndicator(request.statusIndicator);
+		void this.runBtw(question, request);
+		return true;
+	}
+
+	private async runBtw(question: string, request: BtwRequest): Promise<void> {
+		try {
+			const answer = await request.session.askBtw(question, { signal: request.controller.signal });
+			if (!this.isBtwCurrent(request)) return;
+			this.showBtwAnswer(answer, request);
+		} catch (error) {
+			if (!this.isBtwCurrent(request)) return;
+			// cancelBtw aborts the request, so read the flag before it flips.
+			const aborted = request.controller.signal.aborted;
+			this.cancelBtw();
+			if (!aborted) {
+				this.showError(`/btw failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		} finally {
+			this.clearBtwStatus(request);
+		}
+	}
+
+	private setBtwStatusIndicator(indicator: StatusIndicator | undefined): void {
+		this.editor.setBtwStatusIndicator?.(indicator);
+		this.ui.requestRender();
+	}
+
+	private clearBtwStatus(request: BtwRequest): void {
+		if (!request.statusIndicator) return;
+		request.statusIndicator.dispose();
+		request.statusIndicator = undefined;
+		this.setBtwStatusIndicator(undefined);
+	}
+
+	/** Drop the tracked question, abort its request, and remove its modal. */
+	private cancelBtw(): void {
+		const request = this.btw;
+		if (!request) return;
+		this.btw = undefined;
+		request.controller.abort();
+		request.overlay?.hide();
+		this.clearBtwStatus(request);
+		this.ui.requestRender();
+	}
+
+	/** True while `request` still owns the UI: same request, same session, not shutting down, same branch. */
+	private isBtwCurrent(request: BtwRequest): boolean {
+		if (this.btw !== request || this.session !== request.session || this.isShuttingDown) return false;
+		if (request.leafId === null) return true;
+		return request.session.sessionManager.getBranch().some((entry) => entry.id === request.leafId);
+	}
+
+	private showBtwAnswer(answer: string, request: BtwRequest): void {
+		const component = new BtwAnswer(
+			answer,
+			this.getMarkdownThemeWithSettings(),
+			() => this.ui.terminal.rows,
+			() => this.cancelBtw(),
+		);
+		request.overlay = this.ui.showOverlay(component, { anchor: "center", width: "80%", maxHeight: "80%", margin: 1 });
+		this.ui.requestRender();
 	}
 
 	private handleDequeue(): void {
@@ -7604,6 +7709,7 @@ export class InteractiveMode {
 			return;
 		}
 
+		this.cancelBtw();
 		this.resetExtensionUI();
 
 		const reloadBox = new Container();

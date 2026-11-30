@@ -192,4 +192,20 @@ describe("bash tool backgrounding", () => {
 		// The slot is free again; the next request finds nothing running.
 		expect(await controller.request()).toEqual({ status: "no-command" });
 	});
+
+	it("ignores registrations while suspended, so a side run leaves the slot on the current command", async () => {
+		const controller = createBashBackgroundController();
+		const current = controller.register();
+
+		await controller.suspend(async () => {
+			const nested = controller.register();
+			expect(nested.requested()).toBe(false);
+			// Settling the suspended handle must not release the command the user is watching.
+			nested.settle({ status: "settled" });
+		});
+
+		const outcome = controller.request();
+		current.settle({ status: "unsupported" });
+		expect(await outcome).toEqual({ status: "unsupported" });
+	});
 });

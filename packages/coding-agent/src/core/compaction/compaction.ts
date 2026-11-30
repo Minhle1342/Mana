@@ -350,6 +350,20 @@ export function estimateTokens(message: AgentMessage): number {
 	return 0;
 }
 
+/** Keep the newest messages that fit `tokenBudget`, always keeping the last one. */
+export function selectMessages(messages: readonly AgentMessage[], tokenBudget: number): AgentMessage[] {
+	const selected: AgentMessage[] = [];
+	let tokens = 0;
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index];
+		const next = estimateTokens(message);
+		if (selected.length > 0 && tokens + next > tokenBudget) break;
+		selected.push(message);
+		tokens += next;
+	}
+	return selected.reverse();
+}
+
 function isCutPointMessage(message: AgentMessage): boolean {
 	switch (message.role) {
 		case "user":

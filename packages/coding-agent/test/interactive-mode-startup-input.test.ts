@@ -7,6 +7,7 @@ type SubmitContext = {
 		addToHistory?: (text: string) => void;
 		setText: (text: string) => void;
 	};
+	handleBtwCommand: (text: string) => boolean;
 	session: {
 		isCompacting: boolean;
 		isStreaming: boolean;
@@ -43,6 +44,7 @@ function createSubmitContext(): SubmitContext {
 			addToHistory: vi.fn(),
 			setText: vi.fn(),
 		},
+		handleBtwCommand: () => false,
 		session: {
 			isCompacting: false,
 			isStreaming: false,

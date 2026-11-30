@@ -32,6 +32,7 @@ Extensions, prompt templates, and skills can add commands. The command menu in P
 | `/revert` | Redo the previous undo: restore the workspace changes and move the conversation forward again |
 | `/tab <new\|close\|switch\|next\|prev\|list>` | Manage session tabs (concurrent multi-tab sessions) |
 | `/compact [instructions]` | Compact the current context, optionally with custom instructions |
+| `/btw <question>` | Ask the current model a side question about the conversation so far and show the answer in a centered modal. The turn that is already running keeps going; the question and answer are not added to the session. Scroll the modal with the select keys and close it with the cancel key |
 | `/import <path>` | Import a JSONL session, preserving its ID and working directory |
 
 ## Export and share

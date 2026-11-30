@@ -14,6 +14,7 @@ export type CustomEditorOptions = EditorOptions & {
 export class CustomEditor extends Editor {
 	private keybindings: KeybindingsManager;
 	private workingStatusIndicator: StatusIndicator | undefined;
+	private btwStatusIndicator: StatusIndicator | undefined;
 	public readonly embedWorkingStatus: boolean;
 	public actionHandlers: Map<AppKeybinding, () => void> = new Map();
 
@@ -39,12 +40,17 @@ export class CustomEditor extends Editor {
 		this.workingStatusIndicator = indicator;
 	}
 
+	/** The /btw spinner takes the top border while a side question is in flight. */
+	setBtwStatusIndicator(indicator: StatusIndicator | undefined): void {
+		this.btwStatusIndicator = indicator;
+	}
+
 	protected override renderTopBorder(width: number, hiddenLineCount: number): string {
-		if (!this.embedWorkingStatus || !this.workingStatusIndicator || width <= 0) {
+		if (!this.embedWorkingStatus || (!this.workingStatusIndicator && !this.btwStatusIndicator) || width <= 0) {
 			return super.renderTopBorder(width, hiddenLineCount);
 		}
 
-		let status = this.workingStatusIndicator.renderInBorder(Math.max(1, width - 5));
+		let status = this.renderBorderStatus(Math.max(1, width - 5), false);
 		let statusWidth = visibleWidth(status);
 		if (statusWidth === 0) return super.renderTopBorder(width, hiddenLineCount);
 
@@ -55,7 +61,7 @@ export class CustomEditor extends Editor {
 			overflowLabel !== undefined && overflowLabelWidth + 2 <= width && overflowStart - (3 + statusWidth + 1) >= 1;
 
 		if (overflowLabel && !canFitOverflow()) {
-			status = this.workingStatusIndicator.renderSpinnerInBorder(width);
+			status = this.renderBorderStatus(width, true);
 			statusWidth = visibleWidth(status);
 		}
 
@@ -74,7 +80,7 @@ export class CustomEditor extends Editor {
 			return this.borderColor("── ") + status + this.borderColor(` ${"─".repeat(width - statusWidth - 4)}`);
 		}
 
-		status = this.workingStatusIndicator.renderSpinnerInBorder(width);
+		status = this.renderBorderStatus(width, true);
 		statusWidth = visibleWidth(status);
 		const prefixWidth = Math.min(3, Math.max(0, width - statusWidth));
 		return (
@@ -82,6 +88,17 @@ export class CustomEditor extends Editor {
 			status +
 			this.borderColor("─".repeat(Math.max(0, width - prefixWidth - statusWidth)))
 		);
+	}
+
+	/** Keep the main status and the /btw spinner side by side; neither hides the other. */
+	private renderBorderStatus(width: number, spinnerOnly: boolean): string {
+		const render = (indicator: StatusIndicator) =>
+			spinnerOnly ? indicator.renderSpinnerInBorder(width) : indicator.renderInBorder(width);
+		const main = this.workingStatusIndicator;
+		const btw = this.btwStatusIndicator;
+		if (!main) return btw ? render(btw) : "";
+		if (!btw) return render(main);
+		return `${render(main)}  ${render(btw)}`;
 	}
 
 	/**
