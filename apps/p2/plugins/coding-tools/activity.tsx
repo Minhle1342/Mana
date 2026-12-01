@@ -1,5 +1,7 @@
 // How Durable's coding tools (bash, read, write, edit) show in the chat: their words on the wheel and in the sheet,
 // and their details (a command and its output as a terminal, a file's numbered lines or image, an edit's diff).
+
+import { editedFile, ranCommand, readFile } from "@p2/app/v1";
 import {
 	CodeBlock,
 	type CodeLine,
@@ -72,7 +74,7 @@ const bash: ToolActivity = {
 		const code = /exited with code (\d+)/.exec(tool.output)?.[1];
 		return code ? `exit ${code}` : undefined;
 	},
-	summary: (count) => (count === 1 ? "ran a command" : `ran ${count} commands`),
+	summary: ranCommand,
 	Detail: BashDetail,
 	CallInput: ({ call }) => <CommandBlock command={stringOf(parsedArgs(call.args).command)} />,
 };
@@ -131,7 +133,7 @@ const read: ToolActivity = {
 	running: (step) => ({ kind: "read", verb: "Reading", object: fileName(pathOf(step)), style: "file" }),
 	brief: "Reading",
 	argument: (tool, cwd) => relativePath(cwd, stringOf(tool.args.path)),
-	summary: (count) => (count === 1 ? "read a file" : `read ${count} files`),
+	summary: readFile,
 	Detail: ReadDetail,
 };
 
@@ -157,9 +159,6 @@ function ChangeDetail({ step }: { step: Step }) {
 	);
 }
 
-/** write and edit count together in a run's summary: the same function. */
-const edited = (count: number) => (count === 1 ? "edited a file" : `edited ${count} files`);
-
 /** write and edit: the same look, their own verbs. */
 const change = (verb: string, running: string): ToolActivity => ({
 	describe: (step) => ({
@@ -169,7 +168,7 @@ const change = (verb: string, running: string): ToolActivity => ({
 	running: (step) => ({ kind: "edit", verb: running, object: fileName(pathOf(step)), style: "file" }),
 	brief: running,
 	argument: (tool, cwd) => relativePath(cwd, stringOf(tool.args.path)),
-	summary: edited,
+	summary: editedFile,
 	Detail: ChangeDetail,
 });
 

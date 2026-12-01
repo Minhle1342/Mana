@@ -1,5 +1,7 @@
 // How the history tools show in the chat: what was searched or read, and the entries found, each opening its message
 // in the transcript (loading older history first); a handoff's text.
+
+import { handedOff, lookedThroughHistory } from "@p2/app/v1";
 import {
 	CodeBlock,
 	CommandBlock,
@@ -90,9 +92,6 @@ function HistoryDetail({ step }: { step: Step }) {
 	);
 }
 
-/** history_search and history_read count together in a run's summary: the same function. */
-const looked = () => "looked through the history";
-
 const historySearch: ToolActivity = {
 	brief: "Searching history",
 	describe(step) {
@@ -119,7 +118,7 @@ const historySearch: ToolActivity = {
 		style: "words",
 	}),
 	argument: (tool) => stringOf(tool.args.query),
-	summary: looked,
+	summary: lookedThroughHistory,
 	Detail: HistoryDetail,
 };
 
@@ -148,7 +147,7 @@ const historyRead: ToolActivity = {
 	describe: describeRead,
 	running: (step) => ({ ...describeRead(step).label, verb: "Reading the history" }),
 	argument: (tool) => stringOf(tool.args.mode),
-	summary: looked,
+	summary: lookedThroughHistory,
 	Detail: HistoryDetail,
 };
 
@@ -169,7 +168,7 @@ const historyHandoff: ToolActivity = {
 	}),
 	running: () => ({ kind: "handoff", verb: "Handing off to a new context" }),
 	argument: (tool) => plainText(sentence(stringOf(tool.args.text))),
-	summary: () => "handed off",
+	summary: handedOff,
 	Detail: HandoffDetail,
 };
 

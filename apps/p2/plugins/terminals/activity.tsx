@@ -1,4 +1,6 @@
 // How the `terminal` tool shows in the chat: its tmux command line, its output, and the terminal one tap away.
+
+import { usedTerminal } from "@p2/app/v1";
 import {
 	CommandBlock,
 	DetailLink,
@@ -57,7 +59,7 @@ export const terminalActivity: ToolActivity = {
 	}),
 	running: (step) => ({ kind: "command", verb: "Terminal", object: firstLine(commandLine(step.tool)), style: "code" }),
 	argument: (tool) => firstLine(commandLine(tool)),
-	summary: (count) => (count === 1 ? "used the terminal" : `used the terminal ${count} times`),
+	summary: usedTerminal,
 	Detail: TerminalDetail,
 	// A script's call: the tmux command's name, as a command line.
 	CallInput: ({ call }) => <CommandBlock command={stringOf(parsedArgs(call.args).command)} />,

@@ -94,3 +94,4 @@ export * from "../../runtime/session-lock.ts";
 export * from "../../runtime/session-worker.ts";
 export * from "../../runtime/shell.ts";
 export * from "../../runtime/tool-calls.ts";
+export * from "../../runtime/tool-summary.ts";

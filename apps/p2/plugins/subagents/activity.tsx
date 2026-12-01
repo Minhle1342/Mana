@@ -1,5 +1,7 @@
 // How the `subagent` tool shows in the chat: what it asked which subagent, and for an answer or a spawn how it went,
 // with the subagent's conversation one tap away.
+
+import { usedSubagent } from "@p2/app/v1";
 import {
 	DetailLink,
 	DetailNote,
@@ -85,6 +87,6 @@ export const subagentActivity: ToolActivity = {
 	}),
 	running: (step) => ({ kind: "agent", verb: "Asking", object: stringOf(step.tool.args.name), style: "file" }),
 	argument: (tool) => [stringOf(tool.args.action), nameOf(tool)].filter(Boolean).join(" "),
-	summary: (count) => (count === 1 ? "used a subagent" : `used subagents ${count} times`),
+	summary: usedSubagent,
 	Detail: SubagentDetail,
 };

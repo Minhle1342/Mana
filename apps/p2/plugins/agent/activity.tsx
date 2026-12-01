@@ -1,5 +1,7 @@
 // How the `agent` tool (a script's one-shot agent) shows in the chat: its label or what it was asked, and from the
 // script's call its conversation one tap away.
+
+import { askedAgent } from "@p2/app/v1";
 import {
 	DetailLink,
 	failureOf,
@@ -43,6 +45,6 @@ export const agentActivity: ToolActivity = {
 		style: "file",
 	}),
 	argument: (tool) => stringOf(tool.args.label) || firstLine(stringOf(tool.args.prompt)),
-	summary: (count) => (count === 1 ? "asked an agent" : `asked ${count} agents`),
+	summary: askedAgent,
 	CallDetail: AgentLink,
 };
