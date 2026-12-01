@@ -199,6 +199,25 @@ test("hideThinkingBlock sets the thinking view; the toggle holds until the setti
 	assert.equal(runtime.showThinking, false, "a changed setting wins over the toggle");
 });
 
+test("contractTools defaults on, follows the setting and survives a reload", async (t) => {
+	const { runtime } = await runtimeWith(t);
+	const local = (settings: { contractTools?: boolean }) => ({
+		keybindings: {},
+		settings,
+		themes: {},
+		problems: [],
+	});
+	assert.equal(runtime.contractTools, true, "unset: contract on");
+	runtime.appearance.update({ local: local({ contractTools: false }) });
+	assert.equal(runtime.contractTools, false);
+	const next = new TuiRuntime(runtime.host, runtime.tui);
+	t.after(() => next.dispose());
+	restoreRuntime(next, JSON.parse(JSON.stringify(snapshotRuntime(runtime))));
+	assert.equal(next.contractTools, false, "a reload keeps the setting");
+	runtime.appearance.update({ local: local({}) });
+	assert.equal(runtime.contractTools, true);
+});
+
 test("/keybindings rebinds through savePrefs; launcher-owned keys are listed but not editable", async (t) => {
 	const { runtime, grants, screen, send } = await runtimeWith(t);
 	runtime.ctx.commands.runSlash("/keybindings");
