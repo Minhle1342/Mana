@@ -125,7 +125,7 @@ export interface TuiContext extends RenderContext {
 	readonly identity: { readonly session: string | undefined; readonly conversation: number; readonly main: number };
 	/** Shows a screen; with `conversation`, that conversation of the session (default: the main one on a switch). */
 	navigate(screen: string, session?: string, conversation?: number): void;
-	readonly view: { expandedTools: boolean; showThinking: boolean };
+	readonly view: { expandedTools: boolean; showThinking: boolean; readonly contractTools: boolean };
 	readonly commands: TuiCommandRunner;
 	/** A mounted surface by slot key (e.g. "chat"); commands use it to reach their plugin's live instance. */
 	surface(name: string): Component | undefined;

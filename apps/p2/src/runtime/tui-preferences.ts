@@ -24,6 +24,7 @@ export const TuiSettingsSchema = obj({
 	autocompleteMaxVisible: opt(int({ minimum: 3, maximum: 20 })),
 	showHardwareCursor: Bool,
 	hideThinkingBlock: Bool,
+	contractTools: Bool,
 	doubleEscapeAction: opt(union([literal("tree"), literal("fork"), literal("none")])),
 	terminal: opt(
 		obj({

@@ -13,6 +13,7 @@ export type TuiSnapshot = {
 	showThinking: boolean;
 	thinkingSetting: boolean;
 	expandedTools: boolean;
+	contractTools: boolean;
 	drafts: [string, string][];
 	submissions: [string, { text: string; id: string; mode: "steer" | "followUp" }][];
 	anchors: [string, TranscriptAnchor][];
@@ -28,6 +29,7 @@ export function snapshotRuntime(runtime: TuiRuntime): TuiSnapshot {
 		showThinking: runtime.showThinking,
 		thinkingSetting: runtime.thinkingSetting,
 		expandedTools: runtime.expandedTools,
+		contractTools: runtime.contractTools,
 		drafts: [...runtime.drafts],
 		submissions: [...runtime.submissions],
 		anchors: [...runtime.anchors],
@@ -59,6 +61,7 @@ export function restoreRuntime(runtime: TuiRuntime, state: unknown): void {
 	runtime.showThinking = saved.showThinking === true;
 	if (typeof saved.thinkingSetting === "boolean") runtime.thinkingSetting = saved.thinkingSetting;
 	runtime.expandedTools = saved.expandedTools === true;
+	runtime.contractTools = saved.contractTools === true;
 	for (const [key, value] of pairs(saved.drafts))
 		if (typeof value === "string") runtime.drafts.set(migrateKey(key), value);
 	for (const [key, value] of pairs(saved.submissions)) {

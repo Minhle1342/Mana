@@ -162,6 +162,8 @@ export class TuiRuntime implements Component, Focusable {
 	 */
 	thinkingSetting = true;
 	expandedTools = false;
+	/** `/settings` contractTools, default on: tool calls collapse into one transcript-wide line. */
+	contractTools = true;
 	/** The server origin (from the launcher), shown in the header. */
 	origin: string | undefined;
 	/** Keyed by `identityKey(session, conversation)`. */
@@ -226,6 +228,7 @@ export class TuiRuntime implements Component, Focusable {
 				this.thinkingSetting = hide;
 				this.showThinking = !hide;
 			}
+			this.contractTools = appearance.settings.contractTools ?? true;
 			this.tui.invalidate();
 			this.changed();
 			this.tui.requestRender(true);
@@ -350,6 +353,9 @@ export class TuiRuntime implements Component, Focusable {
 				set showThinking(value) {
 					runtime.showThinking = value;
 					runtime.changed();
+				},
+				get contractTools() {
+					return runtime.contractTools;
 				},
 			},
 			commands: {
