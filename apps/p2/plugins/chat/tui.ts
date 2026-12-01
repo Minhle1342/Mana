@@ -224,10 +224,18 @@ export class ChatSurface implements TuiSurface, ChatSurfaceApi {
 			get entryRenderers() {
 				return surface.entryRenderers;
 			},
+			get toolSummaries() {
+				return runtime.toolSummaries;
+			},
 		};
 		this.transcript = new TranscriptView(
 			ctx,
-			{ expanded: runtime.expandedTools, showThinking: runtime.showThinking },
+			{
+				expanded: runtime.expandedTools,
+				showThinking: runtime.showThinking,
+				contract: runtime.contractTools,
+				openGroups: new Set<string>(),
+			},
 			{ render: (width) => runtime.header.render(width), invalidate: () => runtime.header.invalidate() },
 		);
 		const scroll = new TranscriptScrollView(this.transcript, {
@@ -393,7 +401,11 @@ export class ChatSurface implements TuiSurface, ChatSurfaceApi {
 		const runtime = this.runtime;
 		const identity = runtime.identity;
 		if (identity !== this.identity) this.switchTo(identity);
-		this.transcript.setState({ expanded: runtime.expandedTools, showThinking: runtime.showThinking });
+		this.transcript.setState({
+			expanded: runtime.expandedTools,
+			showThinking: runtime.showThinking,
+			contract: runtime.contractTools,
+		});
 		this.sync();
 	}
 

@@ -35,9 +35,10 @@ test("a render whose onTop syncs a longer transcript does not crash", () => {
 			cwd: "/work",
 			markdownTransformers: [],
 			toolRenderers: () => undefined,
+			toolSummaries: new Map(),
 			entryRenderers: new Map(),
 		},
-		{ expanded: false, showThinking: false },
+		{ expanded: false, showThinking: false, contract: true, openGroups: new Set() },
 	);
 	const scroll = new ScrollView(view, { follow: "end" });
 	view.attach(scroll);

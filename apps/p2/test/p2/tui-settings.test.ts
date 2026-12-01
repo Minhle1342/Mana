@@ -160,8 +160,8 @@ test("/settings lists plugin rows (TuiSettingFields) and saves them under plugin
 	const { runtime, grants, screen, send } = await runtimeWith(t, [quietToolsTui]);
 	runtime.ctx.commands.runSlash("/settings");
 	await poll(async () => (await screen()).includes("Hide thinking"));
-	// The plugin row comes after the theme and the 15 built-in rows.
-	for (let index = 0; index < 16; index++) send("\x1b[B");
+	// The plugin row comes after the theme and the 16 built-in rows.
+	for (let index = 0; index < 17; index++) send("\x1b[B");
 	await poll(async () => /→ Tool calls +quiet/.test(stripTerminalSequences(await screen())));
 	send("\r");
 	send("\x1b");
