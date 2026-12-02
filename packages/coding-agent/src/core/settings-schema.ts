@@ -249,6 +249,12 @@ export const SettingsSchema = Type.Object(
 		branchSummary: Type.Optional(BranchSummarySettingsSchema),
 		retry: Type.Optional(RetrySettingsSchema),
 		hideThinkingBlock: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.hideThinkingBlock })),
+		contractTools: Type.Optional(
+			Type.Boolean({
+				description: "Summarize tool calls in one transcript line; click a label to open that tool group.",
+				default: SETTINGS_DEFAULTS.contractTools,
+			}),
+		),
 		showCacheMissNotices: Type.Optional(
 			Type.Boolean({
 				description: "Show cache cost and provider recovery notices.",

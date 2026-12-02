@@ -2,7 +2,7 @@
 // `artifact_show` the artifact itself in place, right after the call (its pane, inline), mounted only while it is on
 // screen so a long transcript runs no more pages than the person sees.
 
-import { BACKGROUND_CONTEXT, type JsonValue } from "@p2/app/v1";
+import { BACKGROUND_CONTEXT, type JsonValue, workedOnArtifact } from "@p2/app/v1";
 import {
 	detailsOf,
 	failureOf,
@@ -42,7 +42,7 @@ function artifactTool(done: string, doing: string, kind: "read" | "artifact", na
 			return { kind, verb: doing, ...(name ? { object: name, style: "words" as const } : {}) };
 		},
 		argument: (tool) => (named ? stringOf(tool.args.title) || idOf(tool) : ""),
-		summary: (count) => (count === 1 ? "worked on an artifact" : `worked on artifacts ${count} times`),
+		summary: workedOnArtifact,
 	};
 }
 

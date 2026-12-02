@@ -14,7 +14,7 @@ export function transcriptComponent(
 	transcript: Transcript,
 	showThinking: boolean,
 	expandedTools: boolean,
-	options: { theme?: ThemeRef; cwd?: string; renderers?: ReadonlyMap<string, ToolRenderers> } = {},
+	options: { theme?: ThemeRef; cwd?: string; renderers?: ReadonlyMap<string, ToolRenderers>; contract?: boolean } = {},
 ): TranscriptView {
 	const theme = options.theme ?? new ThemeRef(createTheme(BUILTIN_THEMES.dark!, "truecolor"));
 	const view = new TranscriptView(
@@ -30,9 +30,10 @@ export function transcriptComponent(
 			cwd: options.cwd ?? "",
 			markdownTransformers: [],
 			toolRenderers: (name) => resolveToolRenderers(name, new Map(), options.renderers ?? new Map(), {}),
+			toolSummaries: new Map(),
 			entryRenderers: new Map(),
 		},
-		{ expanded: expandedTools, showThinking },
+		{ expanded: expandedTools, showThinking, contract: options.contract ?? true, openGroups: new Set() },
 	);
 	view.sync(transcript);
 	return view;

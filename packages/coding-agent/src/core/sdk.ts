@@ -10,6 +10,9 @@ import { CacheWarmer } from "./cache-warmer.ts";
 import { getClientIdentity } from "./client-identity.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
 import { createDurableAgentsTool } from "./durable/index.ts";
+import { agentHosts, createAgentLifecycle } from "./durable/lifecycle.ts";
+import { DurableAgentManager } from "./durable/manager.ts";
+import { withAgentLifecycle } from "./durable/resources.ts";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
 import { createToolNameMatcher } from "./mcp-servers.ts";
 import { convertToLlm } from "./messages.ts";
@@ -189,7 +192,9 @@ function getDefaultAgentDir(): string {
  * });
  * ```
  */
-export async function createAgentSession(options: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {
+export async function createAgentSession(
+	options: CreateAgentSessionOptions = {},
+): Promise<CreateAgentSessionResult & { agents: DurableAgentManager }> {
 	const cwd = resolvePath(options.cwd ?? options.sessionManager?.getCwd() ?? process.cwd());
 	const agentDir = options.agentDir ? resolvePath(options.agentDir) : getDefaultAgentDir();
 	let resourceLoader = options.resourceLoader;
@@ -453,14 +458,21 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		sessionManager.appendThinkingLevelChange(thinkingLevel);
 	}
 
-	// The multi-agent tool is registered inactive; constructing it opens no store and builds no Harness.
-	const durableAgentsTool = createDurableAgentsTool({
+	const agents = new DurableAgentManager({
 		models: modelRuntime,
 		sessionManager,
 		agentDir,
-		cwd,
-		model: model === undefined ? undefined : { provider: model.provider, modelId: model.id },
-		thinkingLevel,
+		profile: () => ({
+			cwd: sessionManager.getCwd(),
+			model: session.model ? { provider: session.model.provider, modelId: session.model.id } : undefined,
+			thinkingLevel: session.thinkingLevel,
+		}),
+	});
+	resourceLoader = await withAgentLifecycle(resourceLoader, cwd, createAgentLifecycle(agents, sessionManager));
+	// Registering the inactive tool creates no store; the host opens on the first operation or unfinished recovery.
+	const durableAgentsTool = createDurableAgentsTool({
+		host: agents,
+		sessionManager,
 	});
 
 	const session = new AgentSession({
@@ -483,9 +495,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	});
 
 	const extensionsResult = resourceLoader.getExtensions();
+	agentHosts.set(session, agents);
 
 	return {
 		session,
+		agents,
 		extensionsResult,
 		modelFallbackMessage,
 	};

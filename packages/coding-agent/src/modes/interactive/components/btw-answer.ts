@@ -2,7 +2,15 @@
  * Centered modal that shows the answer to a /btw side question, scrollable from inside.
  */
 
-import { type Component, getKeybindings, Markdown, type MarkdownTheme, truncateToWidth } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	getKeybindings,
+	Markdown,
+	type MarkdownTheme,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	truncateToWidth,
+} from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";
 import { keyHint } from "./keybinding-hints.ts";
 
@@ -68,6 +76,14 @@ export class BtwAnswer implements Component {
 		} else if (kb.matches(data, "tui.select.cancel")) {
 			this.onClose();
 		}
+	}
+
+	/** The modal owns the wheel over its box; `wheelDelta` already counts lines. */
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.type !== "wheel" || !event.wheelDelta) return undefined;
+		const previous = this.scrollOffset;
+		this.scrollBy(event.wheelDelta);
+		return { handled: true, render: this.scrollOffset !== previous };
 	}
 
 	private scrollBy(delta: number): void {

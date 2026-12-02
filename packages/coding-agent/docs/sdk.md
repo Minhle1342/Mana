@@ -53,7 +53,9 @@ See the checked [sessions example](../examples/sdk/11-sessions.ts) for creating,
 
 `cwd` selects the workspace used for project resource discovery, context files, session grouping, and built-in tool paths. Pass it explicitly when the target differs from `process.cwd()`.
 
-`session.dispose()` aborts active work, invalidates extension contexts, disconnects from the agent, and removes event listeners. Call it when the session is no longer needed.
+`session.dispose()` aborts active work, invalidates extension contexts, disconnects from the agent, and removes event listeners. Call it when the session is no longer needed. A `resourceLoader` belongs to the session created with it: `dispose()` leaves its extension runtime stale, so build fresh services (`createAgentSessionServices()`) for the next session instead of reusing a disposed session's loader.
+
+`createAgentSession()` also returns `agents`, a `DurableAgentManager` that hosts the opt-in subagents the `agents` tool starts for the active task. An SDK host must `await agents.close()` before disposing a session that ran children, since `session.dispose()` does not close that host. `AgentSessionRuntime` closes it for the sessions it replaces.
 
 `AgentSessionRuntime` adds `newSession()`, `switchSession()`, `fork()`, and `importFromJsonl()`. Each operation replaces the active `AgentSession` and recreates services for the target working directory.
 

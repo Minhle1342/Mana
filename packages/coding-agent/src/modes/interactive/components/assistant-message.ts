@@ -41,6 +41,7 @@ export class AssistantMessageComponent extends Container {
 	private messageId?: string;
 	private timestamp?: string;
 	private thinkingVisibilityOverrides = new Map<number, boolean>();
+	private toolSummary?: Component;
 	private markdownSlots: MarkdownSlot[] = [];
 	private zoneLines?: { source: readonly string[]; lines: string[] };
 
@@ -83,6 +84,14 @@ export class AssistantMessageComponent extends Container {
 	setHideThinkingBlock(hide: boolean): void {
 		this.hideThinkingBlock = hide;
 		this.thinkingVisibilityOverrides.clear();
+		if (this.lastMessage) {
+			this.updateContent(this.lastMessage);
+		}
+	}
+
+	/** The calls that ran before this message, shown above its first thinking block or, without thinking, its text. */
+	setToolSummary(summary: Component): void {
+		this.toolSummary = summary;
 		if (this.lastMessage) {
 			this.updateContent(this.lastMessage);
 		}
@@ -150,12 +159,18 @@ export class AssistantMessageComponent extends Container {
 
 		// Render content in order
 		let thinkingRunIndex = 0;
+		let summaryShown = false;
+		const showSummaryBeforeText = !this.hasVisibleThinking(message);
 		for (let i = 0; i < message.content.length; i++) {
 			const content = message.content[i];
 			if (content.type === "text" && content.text.trim()) {
 				// Assistant text messages with no background - trim the text
 				// Set paddingY=0 to avoid extra spacing before tool executions
 				const text = content.text.trim();
+				if (!summaryShown && this.toolSummary && showSummaryBeforeText) {
+					addVisibleChild(this.toolSummary);
+					summaryShown = true;
+				}
 				addVisibleChild(
 					markdownBlock(
 						"text",
@@ -195,6 +210,10 @@ export class AssistantMessageComponent extends Container {
 				// A hidden run with an empty label renders nothing, including no spacing.
 				if (hidden && !this.hiddenThinkingLabel.trim()) {
 					continue;
+				}
+				if (!summaryShown && this.toolSummary) {
+					addVisibleChild(this.toolSummary);
+					summaryShown = true;
 				}
 				const thinking = thinkingBlocks.join("\n\n");
 				const thinkingComponent = hidden
@@ -237,6 +256,11 @@ export class AssistantMessageComponent extends Container {
 			}
 		}
 
+		// A tool-only turn has no thinking or text block to mount the summary above.
+		if (!summaryShown && this.toolSummary) {
+			addVisibleChild(this.toolSummary);
+		}
+
 		// Check if incomplete/failed - show after partial content.
 		// For aborted/error tool calls, tool execution components show the error.
 		// Length stops can happen before a tool call is complete, so surface them here too.
@@ -261,5 +285,24 @@ export class AssistantMessageComponent extends Container {
 				this.contentContainer.addChild(new Text(theme.fg("error", `Error: ${errorMsg}`), this.outputPad, 0));
 			}
 		}
+	}
+
+	/** Whether any thinking run renders, so the summary can otherwise fall back above the first text. */
+	private hasVisibleThinking(message: AssistantMessage): boolean {
+		let runIndex = 0;
+		for (let i = 0; i < message.content.length; i++) {
+			if (message.content[i].type !== "thinking") continue;
+			let hasText = false;
+			for (; i < message.content.length; i++) {
+				const block = message.content[i];
+				if (block.type !== "thinking") break;
+				if (block.thinking.trim()) hasText = true;
+			}
+			i--;
+			if (!hasText) continue;
+			const hidden = this.thinkingVisibilityOverrides.get(runIndex++) ?? this.hideThinkingBlock;
+			if (!(hidden && !this.hiddenThinkingLabel.trim())) return true;
+		}
+		return false;
 	}
 }

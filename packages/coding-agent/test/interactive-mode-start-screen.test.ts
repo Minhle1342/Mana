@@ -1,9 +1,12 @@
+import type { TaskId } from "@earendil-works/pi-durable";
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { Container, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChildSummary } from "../src/core/durable/manager.ts";
 import { manaLogoLines } from "../src/modes/interactive/components/pi-logo.ts";
 import { StartScreen } from "../src/modes/interactive/components/start-screen.ts";
 import { StartupBackdrop } from "../src/modes/interactive/components/startup-backdrop.ts";
+import { SubagentStatus } from "../src/modes/interactive/components/subagent-status.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -28,6 +31,34 @@ function mockFooter(lines: string[] = []): Component {
 /** A rendered line without SGR escapes, so column assertions count terminal cells. */
 function stripSgr(line: string): string {
 	return line.replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+/** A child summary fixture; the status row only reads `state`. */
+function childSummary(id: string, state: ChildSummary["state"]): ChildSummary {
+	return {
+		id,
+		name: id,
+		groupId: "group",
+		conversationId: 1 as ChildSummary["conversationId"],
+		reporterId: 2 as TaskId,
+		reporters: [],
+		requestId: "request",
+		cwd: "workspace",
+		followsCwd: true,
+		archived: false,
+		state,
+	};
+}
+
+/**
+ * The start-screen footer composition from InteractiveMode.rebuildLayout: the subagent row stacked
+ * above the footer container that holds either the extension footer or the built-in footer.
+ */
+function startScreenFooter(status: SubagentStatus, footer: Component): Container {
+	const container = new Container();
+	container.addChild(status);
+	container.addChild(footer);
+	return container;
 }
 
 type StartScreenContext = {
@@ -176,6 +207,48 @@ describe("StartScreen", () => {
 		expect(tightLines.some((line) => line.includes("███╗"))).toBe(false);
 		expect(tightLines.some((line) => line.includes("M") && line.includes("ana"))).toBe(true);
 		expect(tightLines.some((line) => line.includes("ext-status"))).toBe(true);
+	});
+
+	it("renders the subagent status row above the footer only while children exist", () => {
+		const status = new SubagentStatus(() => {});
+		status.setChildren([childSummary("one", "answered"), childSummary("two", "answered")]);
+		const screen = new StartScreen({
+			logoLines: manaLogoLines(),
+			editor: mockEditor(["> "]),
+			footer: startScreenFooter(status, mockFooter(["~/project (main)"])),
+			getHeight: () => 30,
+		});
+
+		const withChildren = screen.render(80).map(stripSgr);
+		expect(withChildren.some((line) => line.includes("2/2 subagent(s) done"))).toBe(true);
+		expect(withChildren.some((line) => line.startsWith("~/project (main)"))).toBe(true);
+
+		status.setChildren([]);
+		const withoutChildren = screen.render(80).map(stripSgr);
+		expect(withoutChildren.some((line) => line.includes("subagent"))).toBe(false);
+		expect(withoutChildren.some((line) => line.startsWith("~/project (main)"))).toBe(true);
+	});
+
+	it("keeps the subagent row and a custom footer on a narrow start screen", () => {
+		const status = new SubagentStatus(() => {});
+		status.setChildren([childSummary("one", "working")]);
+		const screen = new StartScreen({
+			logoLines: manaLogoLines(),
+			editor: mockEditor(["> "]),
+			footer: startScreenFooter(status, mockFooter(["custom footer", "widget row"])),
+			getHeight: () => 24,
+		});
+
+		let rendered: string[] = [];
+		expect(() => {
+			rendered = screen.render(24);
+		}).not.toThrow();
+		expect(rendered).toHaveLength(24);
+		expect(rendered.every((line) => visibleWidth(line) <= 24)).toBe(true);
+		const text = rendered.map(stripSgr);
+		expect(text.some((line) => line.includes("1 subagent(s) working"))).toBe(true);
+		expect(text.some((line) => line.includes("custom footer"))).toBe(true);
+		expect(text.some((line) => line.includes("widget row"))).toBe(true);
 	});
 
 	it("forwards keyboard input to the editor via handleInput", () => {

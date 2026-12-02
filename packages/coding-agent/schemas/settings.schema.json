@@ -212,6 +212,11 @@
       "type": "boolean",
       "default": true
     },
+    "contractTools": {
+      "type": "boolean",
+      "description": "Summarize tool calls in one transcript line; click a label to open that tool group.",
+      "default": true
+    },
     "showCacheMissNotices": {
       "type": "boolean",
       "description": "Show cache cost and provider recovery notices.",

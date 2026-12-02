@@ -1,5 +1,6 @@
 // How the view tools show in the chat (nested in code mode's card): what each did with which view ("Opened view
 // Notes").
+import { usedView } from "@p2/app/v1";
 import { detailsOf, failureOf, type Step, stringOf, type ToolActivity } from "@p2/app/v1/web";
 
 /** The view a call names: its title once it answered, else what it asked for. */
@@ -32,7 +33,7 @@ function viewTool(done: string, doing: string, named: boolean, kind: "read" | "a
 		},
 		argument: (tool) =>
 			named ? stringOf(tool.args.title) || stringOf(tool.args.id) || stringOf(tool.args.item) : "",
-		summary: (count) => (count === 1 ? "used a view" : `used views ${count} times`),
+		summary: usedView,
 	};
 }
 

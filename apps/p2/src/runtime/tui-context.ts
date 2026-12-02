@@ -13,6 +13,7 @@ import type { PrivilegedResolution } from "../tui/keybindings.ts";
 import type { RenderContext } from "../tui/render-context.ts";
 import type { ThemeRef } from "../tui/theme/ref.ts";
 import type { Host } from "./chord.ts";
+import type { ToolSummary } from "./tool-summary.ts";
 import type { TuiScope } from "./tui.ts";
 import type { TuiCommand, TuiCommandConflict } from "./tui-commands.ts";
 import type { TuiSettings } from "./tui-preferences.ts";
@@ -125,7 +126,9 @@ export interface TuiContext extends RenderContext {
 	readonly identity: { readonly session: string | undefined; readonly conversation: number; readonly main: number };
 	/** Shows a screen; with `conversation`, that conversation of the session (default: the main one on a switch). */
 	navigate(screen: string, session?: string, conversation?: number): void;
-	readonly view: { expandedTools: boolean; showThinking: boolean };
+	readonly view: { expandedTools: boolean; showThinking: boolean; readonly contractTools: boolean };
+	/** Labels for the transcript's tool summary line, keyed by tool name. */
+	readonly toolSummaries: ReadonlyMap<string, ToolSummary>;
 	readonly commands: TuiCommandRunner;
 	/** A mounted surface by slot key (e.g. "chat"); commands use it to reach their plugin's live instance. */
 	surface(name: string): Component | undefined;

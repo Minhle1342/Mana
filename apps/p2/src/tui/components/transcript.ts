@@ -7,6 +7,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { type Component, Container, type ScrollView, Spacer } from "@earendil-works/pi-tui";
+import type { ToolSummary } from "../../runtime/tool-summary.ts";
 import type { EntryRenderContext, TuiEntryRenderer } from "../../runtime/tui-renderers.ts";
 import type { Item, ToolView, Transcript } from "../../web/transcript.ts";
 import type { ToolRenderers } from "../tools/types.ts";
@@ -18,17 +19,28 @@ import {
 	UserMessageComponent,
 } from "./messages.ts";
 import { type ToolCardContext, ToolExecutionComponent } from "./tool-execution.ts";
+import { ToolSummaryComponent, type ToolSummaryCount } from "./tool-summary.ts";
 
 export type TranscriptContext = MessageContext &
 	ToolCardContext & {
 		toolRenderers(name: string): ToolRenderers | undefined;
+		readonly toolSummaries: ReadonlyMap<string, ToolSummary>;
 		readonly entryRenderers: ReadonlyMap<string, TuiEntryRenderer>;
 	};
 
 /** Where the reader is: an item and the line offset within it at the top of the viewport. */
 export type TranscriptAnchor = { key: string; entryId?: number; offset: number };
 
-type ViewState = { expanded: boolean; showThinking: boolean };
+type ViewState = {
+	expanded: boolean;
+	showThinking: boolean;
+	contract: boolean;
+	openGroups: ReadonlySet<string>;
+};
+
+/** Whether a tool card is open under the current contract/override/group state. */
+const showsTool = (state: ViewState, name: string): boolean =>
+	state.expanded || (state.contract && state.openGroups.has(name));
 type EntryItem = { type: "entry"; key: string; entryId: number; entry: EntryRecord };
 type ViewItem = Item | EntryItem;
 
@@ -61,6 +73,7 @@ class AssistantView implements ItemView {
 	item: Extract<Item, { type: "assistant" }>;
 	private message: AssistantMessageComponent;
 	private cards = new Map<string, ToolExecutionComponent>();
+	private cardNames = new Map<string, string>();
 	private ctx: TranscriptContext;
 	private state: ViewState;
 	constructor(item: Extract<Item, { type: "assistant" }>, ctx: TranscriptContext, state: ViewState) {
@@ -83,17 +96,20 @@ class AssistantView implements ItemView {
 		this.message.updateContent(item.message, item.streaming);
 		const tools = item.streaming ? streamingTools(item.message) : item.tools;
 		const next = new Map<string, ToolExecutionComponent>();
+		const toolNames = new Map<string, string>();
 		for (const tool of tools) {
 			let card = this.cards.get(tool.id);
 			if (card && card.toolId === tool.id) card.update(tool, !item.streaming);
 			else {
 				card = new ToolExecutionComponent(tool, this.ctx.toolRenderers(tool.name), this.ctx, !item.streaming);
-				card.setExpanded(this.state.expanded);
 			}
+			card.setExpanded(showsTool(this.state, tool.name));
 			next.set(tool.id, card);
+			toolNames.set(tool.id, tool.name);
 		}
 		for (const [id, card] of this.cards) if (!next.has(id)) card.dispose();
 		this.cards = next;
+		this.cardNames = toolNames;
 		this.component.children.length = 0;
 		this.component.addChild(this.message);
 		for (const card of next.values()) this.component.addChild(card);
@@ -102,7 +118,7 @@ class AssistantView implements ItemView {
 	setState(state: ViewState): void {
 		this.state = state;
 		this.message.setHideThinkingBlock(!state.showThinking);
-		for (const card of this.cards.values()) card.setExpanded(state.expanded);
+		for (const [id, card] of this.cards) card.setExpanded(showsTool(state, this.cardNames.get(id) ?? ""));
 	}
 	dispose(): void {
 		for (const card of this.cards.values()) card.dispose();
@@ -115,7 +131,7 @@ class ToolItemView implements ItemView {
 	constructor(item: Extract<Item, { type: "tool" }>, ctx: TranscriptContext, state: ViewState) {
 		this.item = item;
 		this.component = new ToolExecutionComponent(item.tool, ctx.toolRenderers(item.tool.name), ctx);
-		this.component.setExpanded(state.expanded);
+		this.component.setExpanded(showsTool(state, item.tool.name));
 	}
 	update(item: ViewItem): boolean {
 		if (item.type !== "tool" || item.tool.id !== this.item.tool.id) return false;
@@ -124,7 +140,7 @@ class ToolItemView implements ItemView {
 		return true;
 	}
 	setState(state: ViewState): void {
-		this.component.setExpanded(state.expanded);
+		this.component.setExpanded(showsTool(state, this.item.tool.name));
 	}
 	dispose(): void {
 		this.component.dispose();
@@ -331,6 +347,8 @@ function viewItems(
 export class TranscriptView implements Component {
 	private ctx: TranscriptContext;
 	private header: Component | undefined;
+	private summary: ToolSummaryComponent | undefined;
+	private summaryKey = "";
 	private views = new Map<string, ItemView>();
 	private order: ItemView[] = [];
 	private keys: string[] = [];
@@ -381,6 +399,38 @@ export class TranscriptView implements Component {
 		this.views = next;
 		this.order = order;
 		this.keys = items.map((item) => item.key);
+		this.syncSummary(items);
+	}
+
+	/** One line for all tool calls in the synced transcript; rebuilt only when the counts change. */
+	private syncSummary(items: readonly ViewItem[]): void {
+		const counts = new Map<string, number>();
+		for (const item of items) {
+			const tools: readonly ToolView[] =
+				item.type === "assistant"
+					? item.streaming
+						? streamingTools(item.message)
+						: item.tools
+					: item.type === "tool"
+						? [item.tool]
+						: [];
+			for (const tool of tools) counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+		}
+		const entries: ToolSummaryCount[] = [...counts].map(([name, count]) => ({ name, count }));
+		const key = entries.map(({ name, count }) => `${name}:${count}`).join("|");
+		if (key === this.summaryKey) return;
+		this.summaryKey = key;
+		this.summary = entries.length
+			? new ToolSummaryComponent(this.ctx, entries, this.ctx.toolSummaries, (name) => this.toggleGroup(name))
+			: undefined;
+	}
+
+	private toggleGroup(name: string): void {
+		const openGroups = new Set(this.state.openGroups);
+		if (openGroups.has(name)) openGroups.delete(name);
+		else openGroups.add(name);
+		this.setState({ openGroups });
+		this.ctx.requestRender();
 	}
 
 	/** Drops every component, e.g. when renderers changed; the next sync recreates them. */
@@ -393,7 +443,13 @@ export class TranscriptView implements Component {
 
 	setState(state: Partial<ViewState>): void {
 		const next = { ...this.state, ...state };
-		if (next.expanded === this.state.expanded && next.showThinking === this.state.showThinking) return;
+		if (
+			next.expanded === this.state.expanded &&
+			next.showThinking === this.state.showThinking &&
+			next.contract === this.state.contract &&
+			next.openGroups === this.state.openGroups
+		)
+			return;
 		this.state = next;
 		for (const view of this.order) view.setState(next);
 	}
@@ -427,6 +483,7 @@ export class TranscriptView implements Component {
 
 	invalidate(): void {
 		this.header?.invalidate();
+		this.summary?.invalidate();
 		for (const view of this.order) view.component.invalidate();
 		this.tail?.invalidate();
 	}
@@ -437,6 +494,7 @@ export class TranscriptView implements Component {
 		const kept =
 			this.pendingAnchor ?? (scroll && !scroll.isFollowingEnd ? this.anchorAt(scroll.scrollTop) : undefined);
 		const lines: string[] = this.header ? [...this.header.render(width)] : [];
+		if (this.state.contract && !this.state.expanded && this.summary) lines.push(...this.summary.render(width));
 		const starts = new Map<string, number>();
 		const rendered: { key: string; start: number; entryId?: number; item: ViewItem }[] = [];
 		// The callbacks below may sync synchronously (store change -> runtime.changed()) and replace `this.order`:

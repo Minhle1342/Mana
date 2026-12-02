@@ -3,6 +3,7 @@ import { basename, join, parse } from "node:path";
 import { pathsEqual, resolvePath } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
 import type { AgentSessionRuntimeDiagnostic, AgentSessionServices } from "./agent-session-services.ts";
+import { agentHosts } from "./durable/lifecycle.ts";
 import type {
 	ProjectTrustContext,
 	ReplacedSessionContext,
@@ -197,6 +198,7 @@ export class AgentSessionRuntime {
 			reason,
 			targetSessionFile,
 		});
+		await agentHosts.get(this.session)?.close();
 		this.beforeSessionInvalidate?.();
 		this.session.dispose();
 	}
@@ -461,6 +463,7 @@ export class AgentSessionRuntime {
 			type: "session_shutdown",
 			reason: "quit",
 		});
+		await agentHosts.get(this.session)?.close();
 		this.beforeSessionInvalidate?.();
 		this.session.dispose();
 		await this.services.modelRuntime.settleCredentialWrites();

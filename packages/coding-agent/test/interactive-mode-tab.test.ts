@@ -1,11 +1,16 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TaskId } from "@earendil-works/pi-durable";
 import { Container, type TuiMouseEvent, VStack } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import { agentHosts } from "../src/core/durable/lifecycle.ts";
+import type { ChildSummary, DurableAgentManager } from "../src/core/durable/manager.ts";
+import type { ExtensionUIContext } from "../src/core/extensions/types.ts";
 import type { TabSlot } from "../src/core/session-tab-manager.ts";
 import { createChatViewport } from "../src/modes/interactive/chat-viewport.ts";
+import { SubagentStatus } from "../src/modes/interactive/components/subagent-status.ts";
 import { TabBar } from "../src/modes/interactive/components/tab-bar.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
@@ -72,6 +77,19 @@ type InteractiveModeTabContext = {
 	resumeFirstTabSession: (tab: PersistedWorkspaceFixture["tabs"][number]) => Promise<boolean>;
 	showWarning: (message: string) => void;
 	isRestoringTabs: boolean;
+	subagentStatus: SubagentStatus;
+	subagentUi?: { open: () => Promise<void> };
+	bindSubagentUi: (show: ExtensionUIContext["custom"]) => void;
+	cancelBtw: () => void;
+	applyRuntimeSettings: () => void;
+	renderCurrentSessionState: () => void;
+	subscribeToAgent: () => void;
+	bindCurrentSessionExtensions: () => Promise<void>;
+	updateAvailableProviderCount: () => Promise<void>;
+	updateEditorBorderColor: () => void;
+	detachTabRetryUi: (id: string) => void;
+	attachTabRetryUi: (id: string) => void;
+	syncStartScreen: () => void;
 };
 
 type PersistedWorkspaceFixture = {
@@ -618,6 +636,7 @@ describe("InteractiveMode auto-retry across tabs", () => {
 				runtime: {
 					setBeforeSessionInvalidate: vi.fn(),
 					setRebindSession: vi.fn(),
+					takeUnreportedDiagnostics: () => [],
 					dispose: vi.fn(async () => {}),
 				},
 			};
@@ -675,6 +694,7 @@ describe("InteractiveMode auto-retry across tabs", () => {
 			},
 			showError: vi.fn(),
 			refreshTabBar: vi.fn(),
+			showRuntimeDiagnostics: vi.fn(),
 			updateTerminalTitle: vi.fn(),
 			rebindCurrentSession: vi.fn(async () => {}),
 			themeController: { applyFromSettings: vi.fn() },
@@ -1156,5 +1176,208 @@ describe("InteractiveMode first tab restore", () => {
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("InteractiveMode subagent views across tabs", () => {
+	beforeEach(() => initTheme("dark"));
+
+	function child(id: string, state: ChildSummary["state"]): ChildSummary {
+		return {
+			id,
+			name: id,
+			groupId: "group",
+			conversationId: 1 as ChildSummary["conversationId"],
+			// Synthetic identities carry the same brands as real Harness IDs; these components never submit them.
+			reporterId: 2 as TaskId,
+			reporters: [],
+			requestId: "request",
+			cwd: "workspace",
+			followsCwd: true,
+			archived: false,
+			state,
+		};
+	}
+
+	type FakeAgentHost = {
+		children: ChildSummary[];
+		reads: number;
+		subscribers: () => number;
+		notify: () => void;
+		readonly manager: DurableAgentManager;
+	};
+
+	/** One parent's child host: `list` is what the view adapter reads, `notify` is a registry change. */
+	function fakeAgentHost(children: ChildSummary[]): FakeAgentHost {
+		const listeners = new Set<() => void>();
+		const host: FakeAgentHost = {
+			children,
+			reads: 0,
+			subscribers: () => listeners.size,
+			notify: () => {
+				for (const listener of listeners) listener();
+			},
+			manager: {
+				list: async () => {
+					host.reads++;
+					return host.children;
+				},
+				subscribe: (listener: () => void) => {
+					listeners.add(listener);
+					return () => listeners.delete(listener);
+				},
+				observe: async () => {
+					throw new Error("no child view is opened in this fixture");
+				},
+			} as unknown as DurableAgentManager,
+		};
+		return host;
+	}
+
+	type ShowSpy = ExtensionUIContext["custom"] & ReturnType<typeof vi.fn>;
+
+	type SubagentTabContext = {
+		context: InteractiveModeTabContext;
+		host1: FakeAgentHost;
+		host2: FakeAgentHost;
+		show: ShowSpy;
+		requestRender: ReturnType<typeof vi.fn>;
+		renderCurrentSessionState: ReturnType<typeof vi.fn>;
+		status: () => string;
+	};
+
+	/**
+	 * Two parent tabs, each owning a child host, with the real rebind path a tab switch runs:
+	 * switching disposes the previous parent's view owner and binds the new active session's host.
+	 */
+	function createSubagentTabContext(): SubagentTabContext {
+		const tab1 = createMockTab("tab-1", "Tab 1", "/work/a");
+		const tab2 = createMockTab("tab-2", "Tab 2", "/work/b");
+		const host1 = fakeAgentHost([child("a-1", "working"), child("a-2", "working")]);
+		const host2 = fakeAgentHost([child("b-1", "answered")]);
+		agentHosts.set(tab1.session, host1.manager);
+		agentHosts.set(tab2.session, host2.manager);
+		const tabs = [tab1, tab2];
+		let activeId = "tab-1";
+		const show = vi.fn() as unknown as ShowSpy;
+		const requestRender = vi.fn();
+		const renderCurrentSessionState = vi.fn();
+
+		const context = Object.assign(Object.create(InteractiveMode.prototype), {
+			tabManager: {
+				getAllTabs: () => tabs,
+				getActiveTab: () => tabs.find((tab) => tab.id === activeId),
+				getTab: (id: string) => tabs.find((tab) => tab.id === id),
+				switchTab: async (id: string) => {
+					if (!tabs.some((tab) => tab.id === id) || id === activeId) return false;
+					activeId = id;
+					return true;
+				},
+			},
+			subagentStatus: new SubagentStatus(() => {}),
+			ui: { requestRender },
+			chatContainer: new Container(),
+			showError: vi.fn(),
+			cancelBtw: vi.fn(),
+			applyRuntimeSettings: vi.fn(),
+			renderCurrentSessionState,
+			subscribeToAgent: vi.fn(),
+			// The extension binding is where a rebind re-owns the subagent overlay for the new session.
+			bindCurrentSessionExtensions: async () => {
+				prototype.bindSubagentUi.call(context, show);
+			},
+			updateAvailableProviderCount: async () => {},
+			updateEditorBorderColor: vi.fn(),
+			updateTerminalTitle: vi.fn(),
+			refreshTabBar: vi.fn(),
+			saveTabState: vi.fn(),
+			detachTabRetryUi: vi.fn(),
+			attachTabRetryUi: vi.fn(),
+			syncStartScreen: vi.fn(),
+			programStatus: { handleEvent: () => {}, reset: vi.fn() },
+		}) as unknown as InteractiveModeTabContext;
+
+		return {
+			context,
+			host1,
+			host2,
+			show,
+			requestRender,
+			renderCurrentSessionState,
+			status: () => context.subagentStatus.render(80).join("\n"),
+		};
+	}
+
+	it("keeps a background parent's finalization out of the foreground tab's subagent row", async () => {
+		const { context, host1, host2, show, requestRender, status } = createSubagentTabContext();
+		prototype.bindSubagentUi.call(context, show);
+		await vi.waitFor(() => expect(status()).toContain("2 subagent(s) working"));
+
+		await prototype.switchTab.call(context, "tab-2");
+		await vi.waitFor(() => expect(status()).toContain("1/1 subagent(s) done"));
+		// The foreground parent owns the only live view adapter.
+		expect(host1.subscribers()).toBe(0);
+		expect(host2.subscribers()).toBe(1);
+		const foregroundRow = status();
+		const renders = requestRender.mock.calls.length;
+
+		// Finalization in the background parent: its registry empties and its scope retires.
+		host1.children = [];
+		host1.notify();
+
+		expect(context.tabManager.getActiveTab()?.id).toBe("tab-2");
+		expect(status()).toBe(foregroundRow);
+		expect(requestRender).toHaveBeenCalledTimes(renders);
+		expect(show).not.toHaveBeenCalled();
+	});
+
+	it("empties the finished parent's row and selector while the active tab keeps its own children", async () => {
+		const { context, host1, show, status } = createSubagentTabContext();
+		prototype.bindSubagentUi.call(context, show);
+		await vi.waitFor(() => expect(status()).toContain("2 subagent(s) working"));
+
+		await prototype.switchTab.call(context, "tab-2");
+		await vi.waitFor(() => expect(status()).toContain("1/1 subagent(s) done"));
+		await context.subagentUi?.open();
+		expect(show).toHaveBeenCalledTimes(1);
+
+		host1.children = [];
+		host1.notify();
+		// The unrelated active tab keeps its own status row through the background parent's finalization.
+		expect(status()).toContain("1/1 subagent(s) done");
+		expect(context.tabManager.getActiveTab()?.id).toBe("tab-2");
+
+		const backgroundReads = host1.reads;
+		await prototype.switchTab.call(context, "tab-1");
+		await vi.waitFor(() => expect(host1.reads).toBe(backgroundReads + 1));
+		// The finished parent has no status row and no selector entries to navigate.
+		expect(context.subagentStatus.render(80)).toEqual([]);
+		await context.subagentUi?.open();
+		expect(show).toHaveBeenCalledTimes(1);
+
+		await prototype.switchTab.call(context, "tab-2");
+		await vi.waitFor(() => expect(status()).toContain("1/1 subagent(s) done"));
+		expect(context.tabManager.getActiveTab()?.id).toBe("tab-2");
+	});
+
+	it("leaves the active tab's transcript alone when a background parent reports", async () => {
+		const { context, host1, show, renderCurrentSessionState } = createSubagentTabContext();
+		const transcript = new Container();
+		const line = { render: () => ["Foreground parent transcript"], invalidate: () => {} };
+		transcript.addChild(line);
+		context.chatContainer.addChild(transcript);
+		prototype.bindSubagentUi.call(context, show);
+		await prototype.switchTab.call(context, "tab-2");
+		await vi.waitFor(() => expect(context.subagentStatus.render(80)).not.toEqual([]));
+		const rendered = context.chatContainer.render(80);
+		renderCurrentSessionState.mockClear();
+
+		// A settled child report lands in the background parent's own branch.
+		host1.children = [child("a-1", "answered"), child("a-2", "working")];
+		host1.notify();
+
+		expect(context.chatContainer.render(80)).toEqual(rendered);
+		expect(renderCurrentSessionState).not.toHaveBeenCalled();
+		expect(context.tabManager.getActiveTab()?.id).toBe("tab-2");
 	});
 });

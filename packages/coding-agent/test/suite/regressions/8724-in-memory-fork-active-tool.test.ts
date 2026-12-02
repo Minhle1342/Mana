@@ -8,6 +8,7 @@ import {
 	type CreateAgentSessionRuntimeFactory,
 	createAgentSessionFromServices,
 } from "../../../src/core/agent-session-runtime.ts";
+import { createTestResourceLoader } from "../../utilities.ts";
 import { createHarness } from "../harness.ts";
 
 describe("regression #8724: in-memory fork during an active tool turn", () => {
@@ -48,17 +49,22 @@ describe("regression #8724: in-memory fork during an active tool turn", () => {
 			resourceLoader: harness.session.resourceLoader,
 			diagnostics: [],
 		};
-		const createRuntime: CreateAgentSessionRuntimeFactory = async ({ sessionManager, sessionStartEvent }) => ({
-			...(await createAgentSessionFromServices({
-				services,
-				sessionManager,
-				sessionStartEvent,
-				model: harness.getModel(),
-				noTools: "all",
-			})),
-			services,
-			diagnostics: [],
-		});
+		const createRuntime: CreateAgentSessionRuntimeFactory = async ({ sessionManager, sessionStartEvent }) => {
+			// Disposing a session marks its loader's extension runtime stale, so each replacement needs its own
+			// loader, the way createAgentSessionServices() gives every runtime a fresh one.
+			const replacement: AgentSessionServices = { ...services, resourceLoader: createTestResourceLoader() };
+			return {
+				...(await createAgentSessionFromServices({
+					services: replacement,
+					sessionManager,
+					sessionStartEvent,
+					model: harness.getModel(),
+					noTools: "all",
+				})),
+				services: replacement,
+				diagnostics: [],
+			};
+		};
 		const runtime = new AgentSessionRuntime(harness.session, services, createRuntime);
 		cleanups.push(async () => {
 			if (runtime.session !== harness.session) {

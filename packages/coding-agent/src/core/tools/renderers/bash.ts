@@ -87,6 +87,10 @@ function rebuildBashResultRenderComponent(
 	}
 
 	if (timerText) component.addChild(new Text(`\n${theme.fg("muted", timerText)}`, 0, 0));
+
+	if (options.isPartial) {
+		component.addChild(new Text(`\n(${keyHint("app.bash.background", "to background")})`, 0, 0));
+	}
 }
 
 /** Shell renderers are shared by bash and powershell, which differ only in the prompt they display. */

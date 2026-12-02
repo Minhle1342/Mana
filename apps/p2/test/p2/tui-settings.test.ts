@@ -160,8 +160,8 @@ test("/settings lists plugin rows (TuiSettingFields) and saves them under plugin
 	const { runtime, grants, screen, send } = await runtimeWith(t, [quietToolsTui]);
 	runtime.ctx.commands.runSlash("/settings");
 	await poll(async () => (await screen()).includes("Hide thinking"));
-	// The plugin row comes after the theme and the 15 built-in rows.
-	for (let index = 0; index < 16; index++) send("\x1b[B");
+	// The plugin row comes after the theme and the 16 built-in rows.
+	for (let index = 0; index < 17; index++) send("\x1b[B");
 	await poll(async () => /→ Tool calls +quiet/.test(stripTerminalSequences(await screen())));
 	send("\r");
 	send("\x1b");
@@ -197,6 +197,25 @@ test("hideThinkingBlock sets the thinking view; the toggle holds until the setti
 	runtime.appearance.update({ local: local({ hideThinkingBlock: false }) });
 	runtime.appearance.update({ local: local({ hideThinkingBlock: true }) });
 	assert.equal(runtime.showThinking, false, "a changed setting wins over the toggle");
+});
+
+test("contractTools defaults on, follows the setting and survives a reload", async (t) => {
+	const { runtime } = await runtimeWith(t);
+	const local = (settings: { contractTools?: boolean }) => ({
+		keybindings: {},
+		settings,
+		themes: {},
+		problems: [],
+	});
+	assert.equal(runtime.contractTools, true, "unset: contract on");
+	runtime.appearance.update({ local: local({ contractTools: false }) });
+	assert.equal(runtime.contractTools, false);
+	const next = new TuiRuntime(runtime.host, runtime.tui);
+	t.after(() => next.dispose());
+	restoreRuntime(next, JSON.parse(JSON.stringify(snapshotRuntime(runtime))));
+	assert.equal(next.contractTools, false, "a reload keeps the setting");
+	runtime.appearance.update({ local: local({}) });
+	assert.equal(runtime.contractTools, true);
 });
 
 test("/keybindings rebinds through savePrefs; launcher-owned keys are listed but not editable", async (t) => {

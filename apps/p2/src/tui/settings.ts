@@ -38,6 +38,14 @@ const FIELDS: Field[] = [
 		values: [true, false],
 	},
 	{
+		id: "contract-tools",
+		label: "Contract tools",
+		description: "Collapse a transcript's tool calls into one summary line",
+		path: ["contractTools"],
+		fallback: true,
+		values: [true, false],
+	},
+	{
 		id: "mermaid-rendering",
 		label: "Mermaid diagrams",
 		description: "Render Mermaid code blocks as diagrams",

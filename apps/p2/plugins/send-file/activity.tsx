@@ -1,5 +1,7 @@
 // How the `send_file` tool shows in the chat: "Sent <name>", and the file as a card after the turn's answer that opens
 // the viewer.
+
+import { sentFile } from "@p2/app/v1";
 import {
 	CodeBlock,
 	detailsOf,
@@ -88,7 +90,7 @@ export const sendFileActivity: ToolActivity = {
 		style: "file",
 	}),
 	argument: (tool, cwd) => relativePath(cwd, stringOf(tool.args.path)),
-	summary: (count) => (count === 1 ? "sent a file" : `sent ${count} files`),
+	summary: sentFile,
 	hasResult: (tool) => (sentFileOf(tool) ? "after" : false),
 	Result: SentFile,
 	Detail: SendFileDetail,

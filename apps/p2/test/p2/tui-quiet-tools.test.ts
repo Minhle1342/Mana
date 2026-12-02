@@ -77,8 +77,9 @@ function transcript(expanded: boolean, settings: TuiSettings = {}): TranscriptVi
 			toolRenderers: (name) =>
 				resolveToolRenderers(name, new Map([["10:quiet-tools", quietTools]]), PLUGIN_TUI_RENDERERS, settings),
 			entryRenderers: new Map(),
+			toolSummaries: new Map(),
 		},
-		{ expanded, showThinking: false },
+		{ expanded, showThinking: false, contract: false, openGroups: new Set() },
 	);
 	view.sync(
 		buildTranscript(

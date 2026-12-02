@@ -22,6 +22,8 @@ import { BUILTIN_THEMES, resolveTheme, SYSTEM_THEME_NAME, type Theme } from "../
 import { defineFacet, type FacetHost, type Host, keyedRegistry } from "./chord.ts";
 import type { P2Principal } from "./principals.ts";
 import { follow, UI_LINGER } from "./refs.ts";
+import type { ToolSummary } from "./tool-summary.ts";
+import { ToolSummaries } from "./tool-summary.ts";
 import { TuiAppearance } from "./tui-appearance.ts";
 import { type TuiCommand, TuiCommandDispatcher, TuiCommands, TuiSlashSources } from "./tui-commands.ts";
 import type { TuiContext, TuiGrantResult, TuiOverlayHandle, TuiPanelHandle, TuiRole } from "./tui-context.ts";
@@ -162,6 +164,10 @@ export class TuiRuntime implements Component, Focusable {
 	 */
 	thinkingSetting = true;
 	expandedTools = false;
+	/** `/settings` contractTools, default on: tool calls collapse into one transcript-wide line. */
+	contractTools = true;
+	/** Labels for the contract line, followed from `ToolSummaries` once the host publishes it. */
+	toolSummaries: ReadonlyMap<string, ToolSummary> = new Map();
 	/** The server origin (from the launcher), shown in the header. */
 	origin: string | undefined;
 	/** Keyed by `identityKey(session, conversation)`. */
@@ -226,6 +232,7 @@ export class TuiRuntime implements Component, Focusable {
 				this.thinkingSetting = hide;
 				this.showThinking = !hide;
 			}
+			this.contractTools = appearance.settings.contractTools ?? true;
 			this.tui.invalidate();
 			this.changed();
 			this.tui.requestRender(true);
@@ -351,6 +358,12 @@ export class TuiRuntime implements Component, Focusable {
 					runtime.showThinking = value;
 					runtime.changed();
 				},
+				get contractTools() {
+					return runtime.contractTools;
+				},
+			},
+			get toolSummaries() {
+				return runtime.toolSummaries;
 			},
 			commands: {
 				run: (id, args) => runtime.commands.run(id, args),
@@ -558,11 +571,13 @@ export class TuiRuntime implements Component, Focusable {
 	}
 	/** Follows the slot, command and slash registries (once the host published them). */
 	async start(): Promise<void> {
-		const [sources, commands, slots] = await Promise.all([
+		const [sources, commands, slots, summaries] = await Promise.all([
 			this.host.registry(TuiSlashSources, BACKGROUND_CONTEXT),
 			this.host.registry(TuiCommands, BACKGROUND_CONTEXT),
 			this.host.registry(TuiSlots, BACKGROUND_CONTEXT),
+			this.host.registry(ToolSummaries, BACKGROUND_CONTEXT),
 		]);
+		this.toolSummaries = summaries.value;
 		const stopSources = follow(sources, (table) => this.commands.setSources(table));
 		const stopCommands = follow(commands, (table) => {
 			// A facet reload replaces command values: overlays and the panel opened by old values close (section 7.1).

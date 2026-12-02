@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { defineFacet, serveKeyed } from "../runtime/chord.ts";
 import { SHELL_ENTRY } from "../runtime/shell.ts";
+import { builtinToolSummaries, ToolSummaries } from "../runtime/tool-summary.ts";
 import { TuiSlots } from "../runtime/tui.ts";
 import { type TuiCommand, TuiCommands, TuiSlashSources } from "../runtime/tui-commands.ts";
 import type { TuiContext } from "../runtime/tui-context.ts";
@@ -315,9 +316,11 @@ export const tuiCoreFacet = defineFacet((host, self) => {
 	serveKeyed(host, TuiSessionSources);
 	serveKeyed(host, TuiSessionPlaces);
 	serveKeyed(host, TuiSettingFields);
+	serveKeyed(host, ToolSummaries);
 	serveKeyed(host, TuiEntryRenderers);
 	serveKeyed(host, TuiMarkdownTransformers);
 	self.contribute(TuiCommands, CORE_COMMANDS);
+	self.contribute(ToolSummaries, builtinToolSummaries);
 	// pi's built-in transformer, ahead of plugin transformers ("10:…").
 	self.contribute(TuiMarkdownTransformers, { "00:mermaid": mermaidMarkdownTransformer });
 	// The host's user shell entries (`!cmd`, src/runtime/shell.ts) as pi's bash execution component.
