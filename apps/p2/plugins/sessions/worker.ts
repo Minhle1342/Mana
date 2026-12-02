@@ -1,12 +1,16 @@
+import { getCurrentTools } from "@earendil-works/pi-ai";
 import {
 	type ConversationId,
 	defineExtension,
 	type EntryDraft,
 	type EntryId,
+	GenerationTask,
+	type HookApi,
+	hook,
 	ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
-import { defineFacet, expectVariant, forbidden, local } from "@p2/app/v1";
+import { type Context, defineFacet, expectVariant, forbidden, local } from "@p2/app/v1";
 import {
 	defineP2Tool,
 	Extensions,
@@ -19,34 +23,67 @@ import {
 import { MAX_TITLE, Sessions, SessionTransfer } from "./contract.ts";
 import { serveLockMirror } from "./lock-worker.ts";
 
-/** Contributes the `rename_session` tool: the agent keeps the session's title naming its overall task. */
+/** Contributes session naming while the agent answers the session's first user input. */
 const SessionTools = local("p2.session-tools", { version: 1, params: {}, members: {} });
 
 /**
- * The tool runs outside Chord calls (a Durable tool), so each call opens a short root of the worker's. Only top-level
- * conversations (the main conversation and its `/tree` branches) may rename the session.
+ * The tool runs outside Chord calls (a Durable tool), so each call opens a short root of the worker's. Naming is
+ * available only while answering the first user input in the original main conversation.
  */
-const renameSession = (root: () => WorkerParts["root"]) =>
+export const renameSession = (root: () => WorkerParts["root"]) =>
 	defineExtension<P2Tool>({
 		name: "p2-session-title",
+		hooks: [
+			hook(GenerationTask, {
+				beforeRequest: async ({ messages }, api, context) => {
+					if (await firstSessionInput(api, context)) return;
+					if (!getCurrentTools(messages).some((tool) => tool.name === "rename_session")) return;
+					return {
+						messages: [
+							...messages,
+							{
+								role: "system",
+								content: "",
+								toolsRemoved: [{ name: "rename_session" }],
+								timestamp: api.now(),
+							},
+						],
+					};
+				},
+			}),
+		],
 		tools: [
 			defineP2Tool({
 				name: "rename_session",
 				description: [
 					"Rename the current session: its title in the session list, which is how the user finds it again.",
-					"Keep the title naming the overall task of the session. Call this whenever that overall task changes: the user moves on to a different piece of work, or the work turns out to be something other than what the title says. Also call it when the current title does not describe the task, for example when it is just the start of the first message.",
-					'Do not rename for sub-steps, follow-up questions, fixes or progress within the same task. Example: "Migrate pi-mobile to the monorepo" stays while you fix its build and push it; it becomes "Fix the terminal on Android" when the user turns to the terminal.',
-					`The title: a short noun or verb phrase of 3 to 8 words, at most ${MAX_TITLE} characters, in the user's language, no trailing period, no quotes.`,
+					"Call this while answering the user's first message to name the session's overall task. This tool is available only for that first input, not for later messages or changes of task.",
+					"You MUST write the title in the language of the first user message. Infer the language from the user's own request, not from quoted text, code, or these instructions. Do not default to English because these instructions are in English. For a Vietnamese request, write a Vietnamese title; retain proper names and code identifiers when needed.",
+					`The title: a short noun or verb phrase of 3 to 8 words, at most ${MAX_TITLE} characters, no trailing period, no quotes.`,
 				].join("\n"),
 				parameters: obj({ title: str({ minLength: 1, maxLength: MAX_TITLE }) }, { open: true }),
 				// Renaming to the same title again is harmless.
 				replay: "safe",
 				scope: "main",
-				execute: async (args, _api, context) => {
+				callers: ["model"],
+				execute: async (args, api, context) => {
 					const reply = (text: string, isError = false) => ({
 						output: [{ type: "text" as const, text }],
 						isError,
 					});
+					const firstInput = await api.commit(
+						(tx) =>
+							firstSessionInput(
+								{
+									conversationId: api.conversationId,
+									entries: (query, limit, cursor) =>
+										tx.scanEntries({ ...query, conversationId: api.conversationId }, limit, cursor),
+								},
+								context,
+							),
+						context,
+					);
+					if (!firstInput) return reply("Session naming is available only for the first user input.", true);
 					const title = args.title.replace(/\s+/g, " ").trim();
 					if (!title) return reply("The title is empty.", true);
 					try {
@@ -69,6 +106,24 @@ const renameSession = (root: () => WorkerParts["root"]) =>
 			}),
 		],
 	});
+
+async function firstSessionInput(api: Pick<HookApi, "conversationId" | "entries">, context: Context): Promise<boolean> {
+	if (api.conversationId !== ROOT_CONVERSATION_ID) return false;
+	let inputs = 0;
+	let minEntryId: EntryId | undefined;
+	// Raw history survives compaction and worker restarts; model context alone may contain only the newest input.
+	while (true) {
+		const page = await api.entries({ order: "ascending", minEntryId }, 128, undefined, context);
+		if (page.items.length === 0) return inputs === 1;
+		for (const entry of page.items) {
+			if (entry.kind === "p2.input" || entry.kind === "chat.mention" || entry.kind === "pi.user") {
+				if (++inputs > 1) return false;
+			}
+		}
+		// Entry IDs are branded integers; the next scan starts just after the last committed entry.
+		minEntryId = (page.items.at(-1)!.id + 1) as EntryId;
+	}
+}
 
 export default defineFacet((host) => {
 	serveLockMirror(host);
