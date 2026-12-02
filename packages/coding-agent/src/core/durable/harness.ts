@@ -5,7 +5,9 @@ import {
 	type Conversation,
 	createRegistry,
 	defineExtension,
+	type Extension,
 	Harness,
+	type HarnessSettings,
 	type ModelRef,
 	type Storage,
 } from "@earendil-works/pi-durable";
@@ -19,6 +21,9 @@ export type DurableHarnessOptions = {
 	readonly cwd: string;
 	readonly model?: ModelRef;
 	readonly thinkingLevel?: ModelThinkingLevel;
+	readonly extensions?: readonly Extension[];
+	readonly settings?: HarnessSettings;
+	readonly scheduling?: "paused";
 };
 
 /**
@@ -33,6 +38,7 @@ export async function openDurableAgentHarness(
 	const registry = createRegistry();
 	registry.install(createCodingTools());
 	registry.install(AgentGroupTasks);
+	for (const extension of options.extensions ?? []) registry.install(extension);
 	if (process.platform === "win32") {
 		registry.install(defineExtension({ name: "powershell", tools: [createPowerShellTool()] }));
 	}
@@ -41,13 +47,22 @@ export async function openDurableAgentHarness(
 		{
 			models: options.models,
 			registry,
+			settings: options.settings,
 			env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? options.cwd }),
 		},
 		BACKGROUND_CONTEXT,
-	);
-	const root = await harness.root(BACKGROUND_CONTEXT, {
-		agent: { cwd: options.cwd, model: options.model, thinkingLevel: options.thinkingLevel },
+	).catch(async (error) => {
+		await storage.close(BACKGROUND_CONTEXT);
+		throw error;
 	});
-	harness.resume();
-	return { harness, root };
+	try {
+		const root = await harness.root(BACKGROUND_CONTEXT, {
+			agent: { cwd: options.cwd, model: options.model, thinkingLevel: options.thinkingLevel },
+		});
+		if (options.scheduling !== "paused") harness.resume();
+		return { harness, root };
+	} catch (error) {
+		await harness.close(BACKGROUND_CONTEXT);
+		throw error;
+	}
 }

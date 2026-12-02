@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type CreateAgentSessionRuntimeFactory,
 	createAgentSessionFromServices,
@@ -11,9 +11,12 @@ import {
 	createAgentSessionServices,
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
+import { agentHosts } from "../../src/core/durable/lifecycle.ts";
+import { durableStorePath } from "../../src/core/durable/store.ts";
 import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import type {
+	AgentSession,
 	AgentToolResult,
 	ExtensionAPI,
 	ExtensionFactory,
@@ -40,11 +43,17 @@ describe("AgentSessionRuntime characterization", () => {
 
 	async function createRuntimeForTest(
 		extensionFactory: ExtensionFactory,
-		options?: { cwd?: string; bootstrapModel?: boolean; bootstrapThinkingLevel?: boolean },
+		options?: {
+			cwd?: string;
+			sessionDir?: string;
+			bootstrapModel?: boolean;
+			bootstrapThinkingLevel?: boolean;
+		},
 	) {
 		const tempDir =
 			options?.cwd ?? join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(tempDir, { recursive: true });
+		if (options?.sessionDir) mkdirSync(options.sessionDir, { recursive: true });
 
 		const faux = registerFauxProvider({
 			models: [
@@ -108,7 +117,7 @@ describe("AgentSessionRuntime characterization", () => {
 		const runtime = await createAgentSessionRuntime(createRuntime, {
 			cwd: tempDir,
 			agentDir: tempDir,
-			sessionManager: SessionManager.create(tempDir),
+			sessionManager: SessionManager.create(tempDir, options?.sessionDir),
 		});
 		await runtime.session.bindExtensions({});
 
@@ -848,5 +857,173 @@ describe("AgentSessionRuntime characterization", () => {
 
 		expect(runtime.session.model?.id).toBe("faux-2");
 		expect(runtime.session.thinkingLevel).toBe("off");
+	});
+
+	/** The durable child host the SDK wired to a runtime session. */
+	function hostOf(session: AgentSession) {
+		const host = agentHosts.get(session);
+		if (!host) throw new Error("runtime session has no durable host");
+		return host;
+	}
+
+	/** The exclusive lease marker of a session's durable child store, released only by a completed close(). */
+	function leasePathOf(session: AgentSession, agentDir: string): string {
+		return `${durableStorePath(session.sessionManager, agentDir)}.host.lock`;
+	}
+
+	/** A runtime whose sessions, child stores and leases all live inside its temp dir, so cleanup removes them. */
+	async function createIsolatedRuntime(extensionFactory: ExtensionFactory = () => {}) {
+		const tempDir = join(tmpdir(), `pi-runtime-durable-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		const sessionDir = join(tempDir, "sessions");
+		const created = await createRuntimeForTest(extensionFactory, { cwd: tempDir, sessionDir });
+		return { ...created, leasePath: leasePathOf(created.runtime.session, tempDir) };
+	}
+
+	/** A faux response that never answers, so the child run stays unfinished until it is aborted. */
+	function hangingStep(_request: unknown, options?: { signal?: AbortSignal }): Promise<never> {
+		return new Promise<never>((_resolve, reject) =>
+			options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true }),
+		);
+	}
+
+	// Plan §8: suspend unfinished task versus finalize completed task. Plan §5: closing the child host
+	// suspends work; it must not persist a child cancellation or a finalization just because the parent exits.
+	it("suspends an unfinished task when the runtime closes its host and reopens it in a new host", async () => {
+		let runStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			runStarted = resolve;
+		});
+		const { runtime, faux, leasePath } = await createIsolatedRuntime();
+		const outgoingSession = runtime.session;
+		const outgoingSessionFile = outgoingSession.sessionFile!;
+		// The child stays blocked until its run is aborted, so the parent exits with an unfinished task.
+		faux.setResponses([
+			(request, options) => {
+				runStarted();
+				return hangingStep(request, options);
+			},
+		]);
+		const host = hostOf(outgoingSession);
+		const [childId] = await host.spawn("task-1", "", "spawn-1", [{ name: "reader", task: "unfinished work" }]);
+		await started;
+		expect(existsSync(leasePath)).toBe(true);
+		expect(await host.activeTask()).toEqual({ id: "task-1", branchId: "" });
+
+		await runtime.newSession();
+		await runtime.session.bindExtensions({});
+
+		// close() ran: the lease is released and the same host reports no active task.
+		expect(runtime.session).not.toBe(outgoingSession);
+		expect(existsSync(leasePath)).toBe(false);
+		expect(await host.activeTask()).toBeUndefined();
+
+		// The store is recoverable, not finalized: a new host reopens the lease and resumes the saved work.
+		faux.setResponses([fauxAssistantMessage("recovered")]);
+		await runtime.switchSession(outgoingSessionFile);
+		await runtime.session.bindExtensions({});
+		const reopenedHost = hostOf(runtime.session);
+		expect(reopenedHost).not.toBe(host);
+		expect(await reopenedHost.activeTask()).toMatchObject({ id: "task-1" });
+		await vi.waitFor(async () =>
+			expect(await reopenedHost.answer(childId)).toEqual({ status: "answered", answer: "recovered" }),
+		);
+		expect((await reopenedHost.list()).map((child) => child.id)).toEqual([childId]);
+	});
+
+	// Plan §8: finalize completed task; plan §13: a reopen, restart or late route cannot reactivate it.
+	it("closes a finalized task's host and resumes no child generation on reopen", async () => {
+		const { runtime, faux, leasePath } = await createIsolatedRuntime();
+		const outgoingSession = runtime.session;
+		const outgoingSessionFile = outgoingSession.sessionFile!;
+		faux.setResponses([fauxAssistantMessage("child answer")]);
+		const host = hostOf(outgoingSession);
+		const [childId] = await host.spawn("task-2", "", "spawn-2", [{ name: "reader", task: "child work" }]);
+		await vi.waitFor(async () =>
+			expect(await host.answer(childId)).toEqual({ status: "answered", answer: "child answer" }),
+		);
+
+		// The parent's terminal successful answer finalizes the scope before the runtime tears it down.
+		faux.setResponses([fauxAssistantMessage("final answer")]);
+		await runtime.session.prompt("finish the task");
+		expect(await host.activeTask()).toBeUndefined();
+		expect(await host.list()).toEqual([]);
+
+		await runtime.newSession();
+		await runtime.session.bindExtensions({});
+		expect(existsSync(leasePath)).toBe(false);
+
+		let generations = 0;
+		faux.setResponses([
+			() => {
+				generations++;
+				return fauxAssistantMessage("must not run");
+			},
+		]);
+		await runtime.switchSession(outgoingSessionFile);
+		await runtime.session.bindExtensions({});
+		const reopenedHost = hostOf(runtime.session);
+		expect(generations).toBe(0);
+		expect(await reopenedHost.list()).toEqual([]);
+		expect(await reopenedHost.activeTask()).toBeUndefined();
+	});
+
+	// Plan §8: awaited host shutdown. The lease marker is the public proof that the awaited close()
+	// finished: proper-lockfile removes it inside close(), and no public accessor reports "closed".
+	it("closes the host before beforeSessionInvalidate observes the session", async () => {
+		const phases: Array<{ phase: string; leaseExists: boolean }> = [];
+		let leasePath = "";
+		const {
+			runtime,
+			faux,
+			leasePath: createdLeasePath,
+		} = await createIsolatedRuntime((pi: ExtensionAPI) => {
+			pi.on("session_shutdown", () => {
+				phases.push({ phase: "session_shutdown", leaseExists: existsSync(leasePath) });
+			});
+		});
+		leasePath = createdLeasePath;
+		// The child run stays blocked, so the session is torn down with an active task.
+		faux.setResponses([hangingStep]);
+		const host = hostOf(runtime.session);
+		await host.spawn("task-3", "", "spawn-3", [{ name: "reader", task: "work" }]);
+		expect(existsSync(leasePath)).toBe(true);
+		runtime.setBeforeSessionInvalidate(() => {
+			phases.push({ phase: "beforeSessionInvalidate", leaseExists: existsSync(leasePath) });
+		});
+
+		await runtime.newSession();
+
+		expect(phases).toEqual([
+			{ phase: "session_shutdown", leaseExists: true },
+			{ phase: "beforeSessionInvalidate", leaseExists: false },
+		]);
+	});
+
+	// Plan §8: recovery isolation by parent/task. Children are left unfinished so no report wakes
+	// the other parent: an answered child wakes its own parent, which is a separate mechanism.
+	it("tears down one parent's host without touching another parent's children or lease", async () => {
+		const left = await createIsolatedRuntime();
+		const right = await createIsolatedRuntime();
+		expect(left.leasePath).not.toBe(right.leasePath);
+
+		left.faux.setResponses([hangingStep]);
+		right.faux.setResponses([hangingStep]);
+		const leftHost = hostOf(left.runtime.session);
+		const rightHost = hostOf(right.runtime.session);
+		await leftHost.spawn("left-task", "", "left-spawn", [{ name: "reader", task: "left work" }]);
+		const [rightChild] = await rightHost.spawn("right-task", "", "right-spawn", [
+			{ name: "reader", task: "right work" },
+		]);
+
+		await left.runtime.newSession();
+		await left.runtime.session.bindExtensions({});
+
+		expect(await leftHost.activeTask()).toBeUndefined();
+		expect(await leftHost.list()).toEqual([]);
+		expect(existsSync(left.leasePath)).toBe(false);
+
+		expect(await rightHost.activeTask()).toMatchObject({ id: "right-task" });
+		expect(await rightHost.list()).toMatchObject([{ id: rightChild, state: "working" }]);
+		expect(existsSync(right.leasePath)).toBe(true);
 	});
 });

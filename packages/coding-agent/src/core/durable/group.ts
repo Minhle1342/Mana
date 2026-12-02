@@ -2,11 +2,15 @@
 // every answer.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
+	type AgentDriver,
 	type AgentGroup,
+	type AgentRequest,
 	type AgentResult,
+	type AgentSlot,
 	type Conversation,
 	createDrivers,
 	createGroup,
+	defineDoc,
 	defineExtension,
 	defineTask,
 	type Harness,
@@ -31,6 +35,16 @@ const Anchor = defineTask<null, { phase: "done" }, null>({
 /** The tasks a group runs. The Harness must install them, or its drivers never leave the queue. */
 export const AgentGroupTasks = defineExtension({ name: "pi.coding-agent.agents", tasks: [Anchor, OrchestratedAgent] });
 
+const GroupReceipts = defineDoc<{ groups: Record<string, { agents: AgentSlot[]; drivers: AgentDriver[] }> }>({
+	kind: "pi.coding-agent.group-receipts",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => false,
+	initial: () => ({ groups: {} }),
+});
+
 export type AgentGroupRun = {
 	/** The group's conversations, one per agent, oldest first. */
 	readonly group: AgentGroup;
@@ -42,7 +56,7 @@ export type RunAgentGroupOptions = {
 	readonly root: Conversation;
 	/** The group's name: a rerun of the same call reuses the drivers' request ids. */
 	readonly groupId: string;
-	readonly agents: readonly { readonly name: string; readonly task: string }[];
+	readonly agents: readonly AgentRequest[];
 	readonly signal?: AbortSignal;
 	/** Called once per agent, in the order the agents settle. */
 	readonly onProgress?: (result: AgentResult) => void;
@@ -55,12 +69,19 @@ export type RunAgentGroupOptions = {
 export async function runAgentGroup(options: RunAgentGroupOptions): Promise<AgentGroupRun> {
 	const { harness, root, groupId, agents, signal, onProgress } = options;
 	const { group, drivers } = await root.commit(async (tx) => {
+		const receipts = await tx.doc(GroupReceipts, root.id);
+		const previous = receipts.groups[groupId];
+		if (previous)
+			return {
+				group: { agents: previous.agents.map((agent) => ({ ...agent })) },
+				drivers: previous.drivers.map((driver) => ({ ...driver })),
+			};
 		const anchor = await tx.createTask(Anchor, null, { ownership: { kind: "conversation" }, background: true });
 		const group = await createGroup(tx, { groupId, ownerTaskId: anchor, agents });
 		const drivers = await createDrivers(tx, { groupId, ownerTaskId: anchor, group });
+		receipts.groups[groupId] = { agents: [...group.agents], drivers: [...drivers] };
 		return { group, drivers };
 	}, BACKGROUND_CONTEXT);
-	const results: AgentResult[] = [];
 	// A cancel marks every driver at once; the wait below then reads their aborted outcomes. A driver that already
 	// finished has nothing left to abort, and a failed Session is reported by the Harness.
 	const abort = () => {
@@ -69,13 +90,15 @@ export async function runAgentGroup(options: RunAgentGroupOptions): Promise<Agen
 	signal?.addEventListener("abort", abort, { once: true });
 	if (signal?.aborted === true) abort();
 	try {
-		for (const driver of drivers) {
-			const [result] = await joinAgents(harness, { drivers: [driver] }, BACKGROUND_CONTEXT);
-			results.push(result);
-			onProgress?.(result);
-		}
+		const results = await Promise.all(
+			drivers.map(async (driver) => {
+				const [result] = await joinAgents(harness, { drivers: [driver] }, BACKGROUND_CONTEXT);
+				onProgress?.(result);
+				return result;
+			}),
+		);
+		return { group, results };
 	} finally {
 		signal?.removeEventListener("abort", abort);
 	}
-	return { group, results };
 }

@@ -44,6 +44,7 @@ syntax.jsonl
 out.jsonl
 pi-*.html
 out.html
+packages/coding-agent/work/
 packages/coding-agent/binaries/
 packages/env/bin/
 packages/env/daemon/target/

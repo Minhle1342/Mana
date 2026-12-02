@@ -99,6 +99,46 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Undo"
     },
+    "tui.editor.redo": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Redo"
+    },
+    "tui.editor.selectCharLeft": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Extend selection left"
+    },
+    "tui.editor.selectCharRight": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Extend selection right"
+    },
+    "tui.editor.selectUp": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Extend selection up"
+    },
+    "tui.editor.selectDown": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Extend selection down"
+    },
+    "tui.editor.selectLineStart": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Extend selection to line start"
+    },
+    "tui.editor.selectLineEnd": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Extend selection to line end"
+    },
+    "tui.editor.selectPageUp": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Extend selection up a page"
+    },
+    "tui.editor.selectPageDown": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Extend selection down a page"
+    },
+    "tui.editor.copySelection": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Copy the editor selection"
+    },
     "tui.input.newLine": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Insert newline"
@@ -230,6 +270,10 @@
     "app.model.select": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Open model selector"
+    },
+    "app.agents.select": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Inspect active task's subagents"
     },
     "app.tools.expand": {
       "$ref": "#/$defs/KeybindingValue",

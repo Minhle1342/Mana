@@ -1,84 +1,127 @@
-// The `agents` tool: run several subagents at once as durable conversations and return every answer in one result.
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { AgentResult } from "@earendil-works/pi-durable";
+// Agent-only orchestration commands; presentation code receives no mutation capability.
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "../extensions/types.ts";
 import type { SessionManager } from "../session-manager.ts";
-import { runAgentGroup } from "./group.ts";
-import { openDurableAgentHarness } from "./harness.ts";
-import { openDurableStore } from "./store.ts";
+import type { DurableAgentManager } from "./manager.ts";
 
-const agentsSchema = Type.Object({
-	agents: Type.Array(
-		Type.Object({
-			name: Type.String({ description: "Short name for this agent, unique within the call" }),
-			task: Type.String({ description: "What this agent should do, start to finish" }),
-		}),
-		{ description: "The agents to run at the same time, one conversation each" },
+const requestSchema = Type.Object({
+	name: Type.String({ minLength: 1 }),
+	task: Type.String({ minLength: 1 }),
+	model: Type.Optional(Type.Object({ provider: Type.String(), modelId: Type.String() })),
+	thinkingLevel: Type.Optional(
+		Type.Union([
+			Type.Literal("off"),
+			Type.Literal("minimal"),
+			Type.Literal("low"),
+			Type.Literal("medium"),
+			Type.Literal("high"),
+			Type.Literal("xhigh"),
+			Type.Literal("max"),
+		]),
 	),
+	cwd: Type.Optional(Type.String()),
+	tools: Type.Optional(
+		Type.Array(Type.String(), {
+			description: "Durable tool names; parent extensions and MCP tools are not installed in children",
+		}),
+	),
+	instructions: Type.Optional(Type.String()),
+});
+// Provider function declarations require an object root. Conditional required fields are checked at tool admission.
+const agentsSchema = Type.Object({
+	action: Type.Union([
+		Type.Literal("run"),
+		Type.Literal("spawn"),
+		Type.Literal("send"),
+		Type.Literal("stop"),
+		Type.Literal("archive"),
+		Type.Literal("status"),
+		Type.Literal("answer"),
+	]),
+	agents: Type.Optional(
+		Type.Array(requestSchema, { minItems: 1, maxItems: 8, description: "Required for run/spawn" }),
+	),
+	id: Type.Optional(Type.String({ minLength: 1, description: "Required for send/stop/archive/answer" })),
+	message: Type.Optional(Type.String({ minLength: 1, description: "Required for send" })),
+	delivery: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followUp")])),
 });
 
 export type DurableAgentsToolDeps = {
-	/** pi's model runtime, which also serves durable's generation. */
-	readonly models: Models;
+	readonly host: DurableAgentManager;
 	readonly sessionManager: SessionManager;
-	readonly agentDir: string;
-	readonly cwd: string;
-	readonly model?: { readonly provider: string; readonly modelId: string };
-	readonly thinkingLevel?: ModelThinkingLevel;
 };
 
-/** One line per agent for the model and the tool UI. */
-function describe(result: AgentResult): string {
-	if (result.status === "answered") return `${result.name}: answered - ${result.answer ?? ""}`;
-	return `${result.name}: ${result.status} - ${result.error ?? "no answer"}`;
-}
-
-/**
- * The `agents` tool. It is inactive by default, so an existing pi session behaves the same until the tool is enabled
- * with `--tools agents` or the `defaultTools` setting. Each call opens the session's durable store, runs the group and
- * closes it; a call that runs no agent leaves no file open.
- */
-export function createDurableAgentsTool(deps: DurableAgentsToolDeps): ToolDefinition {
+/** Registers an opt-in tool whose children live only until the owning task's successful final answer. */
+export function createDurableAgentsTool({ host, sessionManager }: DurableAgentsToolDeps): ToolDefinition {
 	return defineTool({
 		name: "agents",
 		label: "Agents",
 		description:
-			"Run several agents at once, each with its own conversation and its own read, write, edit and shell tools. " +
-			"Returns one line per agent: its answer, or why it has none. Use it for independent tasks that can run in parallel.",
+			"Run or spawn up to eight independent coding agents. run waits for answers; spawn returns IDs immediately. " +
+			"Use send (steer/followUp), stop, archive, status and answer during this task. Only you control children; their screens are read only. " +
+			"Your final answer cancels remaining child work and expires every child ID. Children use Durable coding tools with optional model, thinkingLevel, cwd, tools and instructions overrides.",
 		parameters: agentsSchema,
 		defaultActive: false,
 		executionMode: "sequential",
 		execute: async (toolCallId, params, signal, onUpdate) => {
-			const storage = await openDurableStore(deps.sessionManager, deps.agentDir);
-			const { harness, root } = await openDurableAgentHarness(storage, {
-				models: deps.models,
-				cwd: deps.cwd,
-				model: deps.model,
-				thinkingLevel: deps.thinkingLevel,
-			});
-			const results: AgentResult[] = [];
-			try {
-				await runAgentGroup({
-					harness,
-					root,
-					// The call id is committed in the transcript, so a replayed call keeps its group; a new call gets a new one.
-					groupId: toolCallId,
-					agents: params.agents,
-					signal,
-					onProgress: (result) => {
-						results.push(result);
-						onUpdate?.({
-							content: [{ type: "text", text: results.map(describe).join("\n") }],
-							details: { results },
-						});
-					},
-				});
-			} finally {
-				await harness.close(BACKGROUND_CONTEXT);
+			// Trust boundary: the schema cannot express action-specific requirements with an object-only provider declaration.
+			const id = params.id ?? "";
+			if (params.action !== "run" && params.action !== "spawn" && params.action !== "status" && !id)
+				throw new Error("A child id is required");
+			const branch = sessionManager.getBranch();
+			const owner = await host.activeTask();
+			if (owner?.branchId && !branch.some((entry) => entry.id === owner.branchId))
+				throw new Error("Children belong to another parent branch");
+			let value: unknown;
+			switch (params.action) {
+				case "run":
+				case "spawn": {
+					if (!params.agents) throw new Error("Agents are required for run/spawn");
+					const requests = params.agents.map(({ name, task, tools, ...agent }) => ({ name, task, tools, agent }));
+					if (params.action === "run") {
+						value = (
+							await host.run(toolCallId, requests, signal, (result) => {
+								onUpdate?.({
+									content: [
+										{
+											type: "text",
+											text: `${result.name}: ${result.status}\n${result.answer ?? result.error ?? ""}`,
+										},
+									],
+									details: {},
+								});
+							})
+						).results;
+					} else {
+						value = await host.spawn(
+							owner?.id ?? `task:${toolCallId}`,
+							owner?.branchId ?? sessionManager.getLeafId() ?? "",
+							toolCallId,
+							requests,
+						);
+					}
+					break;
+				}
+				case "send":
+					await host.send(id, toolCallId, params.message ?? "", params.delivery === "followUp");
+					value = "Message admitted";
+					break;
+				case "stop":
+					await host.stop(id, toolCallId);
+					value = "Stopped";
+					break;
+				case "archive":
+					await host.archive(id, toolCallId);
+					value = "Archived";
+					break;
+				case "status":
+					value = await host.list();
+					break;
+				case "answer":
+					value = (await host.answer(id)) ?? { status: "working" };
+					break;
 			}
-			return { content: [{ type: "text", text: results.map(describe).join("\n") }], details: { results } };
+			return { content: [{ type: "text", text: JSON.stringify(value) }], details: { action: params.action } };
 		},
 	});
 }

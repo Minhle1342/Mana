@@ -1,11 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { KEYBINDINGS, useWindowsKeybindings } from "../src/core/keybindings.ts";
+import { KEYBINDINGS, KeybindingsManager, useWindowsKeybindings } from "../src/core/keybindings.ts";
 
 // WSL detection itself is covered by wsl.test.ts; here it is stubbed so the results do not depend on the host.
 const mocks = vi.hoisted(() => ({ isWSL: vi.fn<(platform?: NodeJS.Platform, env?: NodeJS.ProcessEnv) => boolean>() }));
 vi.mock("../src/utils/wsl.ts", () => ({ isWSL: mocks.isWSL }));
 
 describe("Windows keybinding defaults", () => {
+	it("allows rebinding child navigation independently of child controls", () => {
+		const keys = new KeybindingsManager({ "app.agents.select": "ctrl+j" });
+		expect(KEYBINDINGS["app.agents.select"].defaultKeys).toBe("alt+a");
+		expect(keys.matches("\n", "app.agents.select")).toBe(true);
+		expect(keys.matches("\x1ba", "app.agents.select")).toBe(false);
+	});
 	beforeEach(() => {
 		mocks.isWSL.mockReset();
 		mocks.isWSL.mockReturnValue(false);

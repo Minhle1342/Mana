@@ -57,6 +57,59 @@ function echo(count: number): FauxResponseStep[] {
 }
 
 describe("the durable agents layer", () => {
+	it("replays the same group receipt without a second provider request", async () => {
+		let calls = 0;
+		const { models, sessionManager } = setup([
+			() => {
+				calls++;
+				return fauxAssistantMessage([fauxText("answer")]);
+			},
+		]);
+		const { harness, root } = await open(models, sessionManager);
+		try {
+			const options = { harness, root, groupId: "replayed", agents: [{ name: "reader", task: "read" }] };
+			const first = await runAgentGroup(options);
+			const second = await runAgentGroup(options);
+			expect(second).toEqual(first);
+			expect(calls).toBe(1);
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("reports the fast second agent before the first while preserving result order", async () => {
+		let release!: () => void;
+		const slow = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const step: FauxResponseStep = async (request) => {
+			if (promptOf(request).includes("slow")) await slow;
+			return fauxAssistantMessage([fauxText(promptOf(request))]);
+		};
+		const { models, sessionManager } = setup([step, step]);
+		const { harness, root } = await open(models, sessionManager);
+		const progress: string[] = [];
+		try {
+			const result = await runAgentGroup({
+				harness,
+				root,
+				groupId: "progress",
+				agents: [
+					{ name: "slow", task: "slow" },
+					{ name: "fast", task: "fast" },
+				],
+				onProgress: (result) => {
+					progress.push(result.name);
+					if (result.name === "fast") release();
+				},
+			});
+			expect(progress).toEqual(["fast", "slow"]);
+			expect(result.results.map((result) => result.name)).toEqual(["slow", "fast"]);
+		} finally {
+			release();
+			await harness.close(context);
+		}
+	});
 	it("runs two agents and returns both answers", async () => {
 		const { models, sessionManager } = setup(echo(4));
 		const { harness, root } = await open(models, sessionManager);

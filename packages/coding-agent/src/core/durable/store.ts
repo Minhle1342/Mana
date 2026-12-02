@@ -11,11 +11,15 @@ import type { SessionManager } from "../session-manager.ts";
  * or an unwritable session directory) uses `agentDir`.
  */
 export function openDurableStore(sessionManager: SessionManager, agentDir: string): Promise<Storage> {
-	const file = sessionManager.getSessionFile();
-	const path =
-		file === undefined
-			? join(agentDir, "durable", `${sessionManager.getSessionId()}.sqlite`)
-			: `${file.slice(0, -".jsonl".length)}.sqlite`;
+	const path = durableStorePath(sessionManager, agentDir);
 	mkdirSync(dirname(path), { recursive: true });
 	return openNodeSqliteStorage(path);
+}
+
+/** The stable store identity used both to reopen a session and to lease its child host. */
+export function durableStorePath(sessionManager: SessionManager, agentDir: string): string {
+	const file = sessionManager.getSessionFile();
+	return file === undefined
+		? join(agentDir, "durable", `${sessionManager.getSessionId()}.sqlite`)
+		: `${file.slice(0, -".jsonl".length)}.sqlite`;
 }

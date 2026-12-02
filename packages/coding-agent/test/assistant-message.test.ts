@@ -1,5 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { TuiMouseEvent } from "@earendil-works/pi-tui";
+import { Text, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
 import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
@@ -64,6 +64,48 @@ describe("AssistantMessageComponent", () => {
 		component.invalidate();
 		expect(component.render(80)).toEqual(new AssistantMessageComponent(message).render(80));
 		initTheme("dark");
+	});
+
+	test("puts the tool summary above the first thinking block only", () => {
+		initTheme("dark");
+		const component = new AssistantMessageComponent(
+			createAssistantMessage([
+				{ type: "thinking", thinking: "first" },
+				{ type: "text", text: "answer" },
+				{ type: "thinking", thinking: "second" },
+			]),
+			true,
+		);
+		component.setToolSummary(new Text(" read a file", 0, 0));
+		const lines = component.render(40).map(stripAnsi);
+		const summaryLine = lines.findIndex((line) => line.includes("read a file"));
+		expect(summaryLine).toBeGreaterThanOrEqual(0);
+		expect(lines[summaryLine + 1]).toContain("Thinking...");
+		expect(lines.filter((line) => line.includes("read a file"))).toHaveLength(1);
+
+		const withoutThinking = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "text", text: "answer" }]),
+			true,
+		);
+		withoutThinking.setToolSummary(new Text(" read a file", 0, 0));
+		const withoutThinkingLines = withoutThinking.render(40).map(stripAnsi);
+		const withoutThinkingSummary = withoutThinkingLines.findIndex((line) => line.includes("read a file"));
+		expect(withoutThinkingSummary).toBeGreaterThanOrEqual(0);
+		expect(withoutThinkingLines[withoutThinkingSummary + 1]).toContain("answer");
+	});
+
+	test("shows the tool summary for a message holding only tool calls", () => {
+		initTheme("dark");
+		const component = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "toolCall", id: "tool-1", name: "read", arguments: { path: "file.txt" } }], {
+				stopReason: "toolUse",
+			}),
+		);
+		component.setToolSummary(new Text(" read a file", 0, 0));
+		const lines = component.render(40).map(stripAnsi);
+		const summaryLine = lines.findIndex((line) => line.includes("read a file"));
+		expect(summaryLine).toBeGreaterThanOrEqual(0);
+		expect(lines.filter((line) => line.includes("read a file"))).toHaveLength(1);
 	});
 
 	test("adds OSC 133 zone markers to assistant messages without tool calls", () => {
@@ -163,7 +205,8 @@ describe("AssistantMessageComponent", () => {
 			undefined,
 			"",
 		);
-		expect(withText.render(80).map((line) => stripAnsi(line).trim())).toEqual(["", "answer"]);
+		withText.setToolSummary(new Text(" read a file", 0, 0));
+		expect(withText.render(80).map((line) => stripAnsi(line).trim())).toEqual(["", "read a file", "answer"]);
 	});
 
 	test("keeps label row and spacing for hidden thinking with a label", () => {

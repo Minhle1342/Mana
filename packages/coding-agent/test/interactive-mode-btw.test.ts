@@ -1,4 +1,4 @@
-import type { Component, MarkdownTheme, OverlayHandle } from "@earendil-works/pi-tui";
+import type { Component, MarkdownTheme, OverlayHandle, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BtwAnswer } from "../src/modes/interactive/components/btw-answer.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
@@ -313,5 +313,36 @@ describe("BtwAnswer modal", () => {
 
 		modal.handleInput?.("\x1b");
 		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it("scrolls on the wheel and keeps the wheel inside the modal", () => {
+		const answer = Array.from({ length: 200 }, (_, index) => `line ${index}`).join("\n\n");
+		const modal = new BtwAnswer(answer, getMarkdownTheme(), () => 24, vi.fn());
+		const wheel = (wheelDelta: number): TuiMouseEvent => ({
+			type: "wheel",
+			button: "none",
+			x: 0,
+			y: 0,
+			screenX: 0,
+			screenY: 0,
+			width: 60,
+			height: 24,
+			shift: false,
+			alt: false,
+			ctrl: false,
+			wheelDelta,
+		});
+
+		const first = modal.render(60);
+		// At the top the wheel is still swallowed, so the transcript behind does not move.
+		expect(modal.handleMouse(wheel(-3))).toEqual({ handled: true, render: false });
+
+		expect(modal.handleMouse(wheel(3))).toEqual({ handled: true, render: true });
+		expect(modal.render(60)).not.toEqual(first);
+
+		expect(modal.handleMouse(wheel(-3))).toEqual({ handled: true, render: true });
+		expect(modal.render(60)).toEqual(first);
+
+		expect(modal.handleMouse({ ...wheel(3), type: "press", button: "left" })).toBeUndefined();
 	});
 });

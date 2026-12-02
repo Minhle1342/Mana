@@ -967,6 +967,16 @@ export class SettingsManager {
 		return this.settings.hideThinkingBlock ?? SETTINGS_DEFAULTS.hideThinkingBlock;
 	}
 
+	getContractTools(): boolean {
+		return this.settings.contractTools ?? SETTINGS_DEFAULTS.contractTools;
+	}
+
+	setContractTools(contract: boolean): void {
+		this.globalSettings.contractTools = contract;
+		this.markModified("contractTools");
+		this.save();
+	}
+
 	getShowCacheMissNotices(): boolean {
 		return this.settings.showCacheMissNotices ?? SETTINGS_DEFAULTS.showCacheMissNotices;
 	}

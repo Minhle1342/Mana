@@ -79,6 +79,7 @@ import {
 import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
 import { findExtensionStackMatches, recordCrash, takeUnnotifiedCrash } from "../../core/crash-log.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
+import { agentHosts } from "../../core/durable/lifecycle.ts";
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
@@ -153,6 +154,7 @@ import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
 import { BtwAnswer } from "./components/btw-answer.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
+import { ContractToolExecutionComponent } from "./components/contract-tool-execution.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomEntryComponent } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
@@ -190,9 +192,11 @@ import {
 	type StatusIndicator,
 	WorkingStatusIndicator,
 } from "./components/status-indicator.ts";
+import { SubagentStatus } from "./components/subagent-status.ts";
 import { TabBar } from "./components/tab-bar.ts";
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
+import { ToolContract } from "./components/tool-contract.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
@@ -203,6 +207,7 @@ import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchText } from "./model-search.ts";
 import { type BlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
 import { shareSession } from "./session-share.ts";
+import { SubagentUi } from "./subagent-ui.ts";
 import {
 	getAvailableThemes,
 	getAvailableThemesWithPaths,
@@ -600,6 +605,10 @@ export class InteractiveMode {
 	private autocompleteProviderWrappers: AutocompleteProviderFactory[] = [];
 	private fdPath: string | undefined;
 	private editorContainer: Container;
+	private subagentUi?: SubagentUi;
+	private readonly subagentStatus = new SubagentStatus(() => {
+		void this.subagentUi?.open();
+	});
 	private activeSelectorToken?: object;
 	private activeSelectorDispose?: () => void;
 	private footer: FooterComponent;
@@ -643,6 +652,8 @@ export class InteractiveMode {
 
 	// Tool execution tracking: toolCallId -> component
 	private pendingTools = new Map<string, ToolExecutionComponent>();
+	private toolContract: ToolContract | undefined;
+	private contractTools = true;
 
 	// Tool output expansion state
 	private toolOutputExpanded = false;
@@ -836,6 +847,7 @@ export class InteractiveMode {
 
 		// Load hide thinking block setting
 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
+		this.contractTools = this.settingsManager.getContractTools();
 		this.outputPad = this.settingsManager.getOutputPad();
 
 		// Register themes from resource loader and initialize
@@ -1176,6 +1188,7 @@ export class InteractiveMode {
 			status: this.statusContainer,
 			widgetsAbove: this.widgetContainerAbove,
 			editor: this.editorContainer,
+			subagents: this.subagentStatus,
 			widgetsBelow: this.widgetContainerBelow,
 			footer: this.footerContainer,
 			scrollbar: this.settingsManager.getFullscreenScrollbar(),
@@ -1188,10 +1201,13 @@ export class InteractiveMode {
 		// Start screen for empty sessions: the editor's output is rendered here
 		// (the editor stays mounted in the dock).
 		this.startupBackdrop = new StartupBackdrop({ requestRender: () => this.ui.requestRender() });
+		const startFooter = new Container();
+		startFooter.addChild(this.subagentStatus);
+		startFooter.addChild(this.footerContainer);
 		this.startScreen = new StartScreen({
 			logoLines: manaLogoLines(),
 			editor: this.editorContainer,
-			footer: this.footerContainer,
+			footer: startFooter,
 			backdrop: this.startupBackdrop,
 			getHeight: () =>
 				Math.max(
@@ -2308,6 +2324,8 @@ export class InteractiveMode {
 						return { cancelled: true };
 					}
 
+					this.toolContract?.resetGroups();
+					this.toolContract?.clear();
 					this.chatContainer.clear();
 					this.renderInitialMessages();
 					if (result.editorText && !this.editor.getText().trim()) {
@@ -2342,6 +2360,27 @@ export class InteractiveMode {
 		this.setupExtensionShortcuts(extensionRunner);
 		this.showLoadedResources({ force: false, showDiagnosticsWhenQuiet: true });
 		this.showStartupNoticesIfNeeded();
+		this.bindSubagentUi(uiContext.custom);
+	}
+
+	/**
+	 * Re-create the subagent overlay owner for the current session's agent host.
+	 * Must run after any extension rebind so a stale overlay state machine cannot stay latched.
+	 */
+	private bindSubagentUi(show: ExtensionUIContext["custom"]): void {
+		this.subagentUi?.dispose();
+		const host = agentHosts.get(this.session);
+		this.subagentUi = host
+			? new SubagentUi({
+					host,
+					show,
+					onStatus: (children) => {
+						this.subagentStatus.setChildren(children);
+						this.ui.requestRender();
+					},
+					onError: (message) => this.showError(message),
+				})
+			: undefined;
 	}
 
 	private applyFullscreenScrollbarSetting(): void {
@@ -2369,7 +2408,10 @@ export class InteractiveMode {
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
 		this.footerDataProvider.setCwd(this.sessionManager.getCwd());
 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
+		this.contractTools = this.settingsManager.getContractTools();
 		this.outputPad = this.settingsManager.getOutputPad();
+		this.toolContract?.setView(this.contractTools, this.toolOutputExpanded);
+		this.toolContract?.setOutputPad(this.outputPad);
 		this.ui.setShowHardwareCursor(this.settingsManager.getShowHardwareCursor());
 		const clearOnShrink = this.settingsManager.getClearOnShrink();
 		this.ui.setClearOnShrink(clearOnShrink);
@@ -2400,6 +2442,8 @@ export class InteractiveMode {
 
 	private async rebindCurrentSession(options: { renderBeforeBind?: boolean } = {}): Promise<void> {
 		const session = this.session;
+		this.subagentUi?.dispose();
+		this.subagentUi = undefined;
 
 		this.cancelBtw();
 		this.unsubscribe?.();
@@ -2836,6 +2880,7 @@ export class InteractiveMode {
 			this.statusContainer,
 			this.widgetContainerAbove,
 			this.editorContainer,
+			this.subagentStatus,
 			this.widgetContainerBelow,
 			this.footerContainer,
 		];
@@ -2979,7 +3024,9 @@ export class InteractiveMode {
 	}
 
 	private renderCurrentSessionState(): void {
+		this.toolContract?.resetGroups();
 		this.loadedResourcesContainer.clear();
+		this.toolContract?.clear();
 		this.chatContainer.clear();
 		this.pendingMessagesContainer.clear();
 		this.pendingBashComponents = [];
@@ -3001,6 +3048,38 @@ export class InteractiveMode {
 		return this.session.extensionRunner.resolveToolRenderers(toolName, () =>
 			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)),
 		);
+	}
+
+	/** Reuse each call's live card; the per-turn summary is created when its assistant message renders. */
+	private addToolComponent(name: string, id: string, args: unknown): ContractToolExecutionComponent {
+		this.toolContract ??= new ToolContract(
+			this.chatContainer,
+			() => {
+				if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
+				this.ui.requestRender();
+			},
+			this.contractTools,
+			this.toolOutputExpanded,
+			this.outputPad,
+		);
+		const contract = this.toolContract;
+		const existing = contract.get(id);
+		if (existing) return existing;
+		const component = new ContractToolExecutionComponent(
+			name,
+			id,
+			args,
+			{
+				showImages: this.settingsManager.getShowImages(),
+				imageWidthCells: this.settingsManager.getImageWidthCells(),
+				outputPad: this.outputPad,
+			},
+			this.getRegisteredToolDefinition(name),
+			this.ui,
+			this.sessionManager.getCwd(),
+		);
+		contract.add(id, name, component);
+		return component;
 	}
 
 	private getMarkdownTransformers(): MarkdownTransformer[] {
@@ -3952,6 +4031,9 @@ export class InteractiveMode {
 		// Global debug handler on TUI (works regardless of focus)
 		this.ui.onDebug = () => this.handleDebugCommand();
 		this.defaultEditor.onAction("app.model.select", () => this.showModelSelector());
+		this.defaultEditor.onAction("app.agents.select", () => {
+			void this.subagentUi?.open();
+		});
 		this.defaultEditor.onAction("app.tools.expand", () => this.toggleToolOutputExpansion());
 		this.defaultEditor.onAction("app.thinking.toggle", () => this.toggleThinkingBlockVisibility());
 		this.defaultEditor.onAction("app.editor.external", () => void this.handleOpenExternalEditor());
@@ -4058,6 +4140,11 @@ export class InteractiveMode {
 			if (this.handleBtwCommand(text)) return;
 
 			// Handle commands
+			if (text === "/agents") {
+				this.editor.setText("");
+				await this.subagentUi?.open();
+				return;
+			}
 			if (text === "/settings") {
 				this.showSettingsSelector();
 				this.editor.setText("");
@@ -4433,6 +4520,7 @@ export class InteractiveMode {
 				} else if (event.entry.type === "compaction") {
 					const entries = this.sessionManager.buildContextEntries();
 					if (entries[0]?.id !== event.entry.id) break;
+					this.toolContract?.clear();
 					this.chatContainer.clear();
 					const branch = this.sessionManager.getBranch();
 					const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);
@@ -4451,6 +4539,7 @@ export class InteractiveMode {
 					}
 					this.renderSessionEntries(retainedEntries.filter((entry) => entriesAfterCompaction.has(entry.id)));
 					for (const entryId of entriesAfterCompaction) this.entriesRenderedByBoundaryCompaction.add(entryId);
+					this.toolContract?.pruneGroups();
 					this.footer.invalidate();
 					this.ui.requestRender();
 				}
@@ -4472,6 +4561,7 @@ export class InteractiveMode {
 					this.addMessageToChat(event.message);
 					this.ui.requestRender();
 				} else if (event.message.role === "user") {
+					this.toolContract?.startUserTurn();
 					this.addMessageToChat(event.message);
 					this.updatePendingMessagesDisplay();
 					this.ui.requestRender();
@@ -4485,6 +4575,8 @@ export class InteractiveMode {
 						this.getMarkdownTransformers(),
 					);
 					this.streamingMessage = event.message;
+					const summary = this.toolContract?.summary();
+					if (summary) this.streamingComponent.setToolSummary(summary);
 					this.chatContainer.addChild(this.streamingComponent);
 					this.streamingComponent.updateContent(this.streamingMessage, true);
 					this.ui.requestRender();
@@ -4499,21 +4591,7 @@ export class InteractiveMode {
 					for (const content of this.streamingMessage.content) {
 						if (content.type === "toolCall") {
 							if (!this.pendingTools.has(content.id)) {
-								const component = new ToolExecutionComponent(
-									content.name,
-									content.id,
-									content.arguments,
-									{
-										showImages: this.settingsManager.getShowImages(),
-										imageWidthCells: this.settingsManager.getImageWidthCells(),
-										outputPad: this.outputPad,
-									},
-									this.getRegisteredToolDefinition(content.name),
-									this.ui,
-									this.sessionManager.getCwd(),
-								);
-								component.setExpanded(this.toolOutputExpanded);
-								this.chatContainer.addChild(component);
+								const component = this.addToolComponent(content.name, content.id, content.arguments);
 								this.pendingTools.set(content.id, component);
 							} else {
 								const component = this.pendingTools.get(content.id);
@@ -4578,21 +4656,7 @@ export class InteractiveMode {
 				if (event.parentToolCallId) break;
 				let component = this.pendingTools.get(event.toolCallId);
 				if (!component) {
-					component = new ToolExecutionComponent(
-						event.toolName,
-						event.toolCallId,
-						event.args,
-						{
-							showImages: this.settingsManager.getShowImages(),
-							imageWidthCells: this.settingsManager.getImageWidthCells(),
-							outputPad: this.outputPad,
-						},
-						this.getRegisteredToolDefinition(event.toolName),
-						this.ui,
-						this.sessionManager.getCwd(),
-					);
-					component.setExpanded(this.toolOutputExpanded);
-					this.chatContainer.addChild(component);
+					component = this.addToolComponent(event.toolName, event.toolCallId, event.args);
 					this.pendingTools.set(event.toolCallId, component);
 				}
 				component.markExecutionStarted();
@@ -4682,6 +4746,7 @@ export class InteractiveMode {
 					if (entries[0]?.type !== "compaction") {
 						throw new Error("Completed compaction is missing from the session context");
 					}
+					this.toolContract?.clear();
 					this.chatContainer.clear();
 					// The latest compaction is prepended for model context; append it below at its chronological position.
 					this.renderSessionEntries(entries.slice(1));
@@ -4699,6 +4764,7 @@ export class InteractiveMode {
 							usage: event.result.usage,
 						});
 					}
+					this.toolContract?.pruneGroups();
 					this.footer.invalidate();
 				} else if (event.errorMessage) {
 					if (event.reason === "manual") {
@@ -4814,6 +4880,8 @@ export class InteractiveMode {
 
 	/** Show a session position returned by `navigateTree`: re-render the chat and refill an empty editor. */
 	private applyTreeNavigation(result: { editorText?: string }): void {
+		this.toolContract?.resetGroups();
+		this.toolContract?.clear();
 		this.chatContainer.clear();
 		this.renderInitialMessages();
 		if (result.editorText && !this.editor.getText().trim()) {
@@ -5060,6 +5128,7 @@ export class InteractiveMode {
 			case "system":
 				break;
 			case "user": {
+				this.toolContract?.resetCounts();
 				const textContent = this.getUserMessageText(message);
 				if (textContent) {
 					if (this.chatContainer.children.length > 0) {
@@ -5124,6 +5193,8 @@ export class InteractiveMode {
 					options?.messageId,
 					options?.timestamp,
 				);
+				const summary = this.toolContract?.summary();
+				if (summary) assistantComponent.setToolSummary(summary);
 				this.chatContainer.addChild(assistantComponent);
 				break;
 			}
@@ -5180,21 +5251,7 @@ export class InteractiveMode {
 				// Render tool call components
 				for (const content of message.content) {
 					if (content.type === "toolCall") {
-						const component = new ToolExecutionComponent(
-							content.name,
-							content.id,
-							content.arguments,
-							{
-								showImages: this.settingsManager.getShowImages(),
-								imageWidthCells: this.settingsManager.getImageWidthCells(),
-								outputPad: this.outputPad,
-							},
-							this.getRegisteredToolDefinition(content.name),
-							this.ui,
-							this.sessionManager.getCwd(),
-						);
-						component.setExpanded(this.toolOutputExpanded);
-						this.chatContainer.addChild(component);
+						const component = this.addToolComponent(content.name, content.id, content.arguments);
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
 							let errorMessage: string;
@@ -5370,6 +5427,7 @@ export class InteractiveMode {
 			populateHistory: true,
 		});
 		this.renderProjectTrustWarningIfNeeded();
+		this.toolContract?.pruneGroups();
 
 		// Show compaction info if session was compacted
 		const allEntries = this.sessionManager.getEntries();
@@ -5416,8 +5474,10 @@ export class InteractiveMode {
 	}
 
 	private rebuildChatFromMessages(): void {
+		this.toolContract?.clear();
 		this.chatContainer.clear();
 		this.renderSessionEntries(this.sessionManager.buildContextEntries());
+		this.toolContract?.pruneGroups();
 	}
 
 	// =========================================================================
@@ -5837,6 +5897,7 @@ export class InteractiveMode {
 			}
 		}
 		this.showStatus(`Tool output: ${expanded ? "expanded" : "collapsed"}`);
+		this.toolContract?.setView(this.contractTools, expanded);
 	}
 
 	/** Update rendered assistant messages without rebuilding live tool components. */
@@ -6206,6 +6267,7 @@ export class InteractiveMode {
 					terminalTheme: this.themeController.getTerminalTheme(),
 					availableThemes: getAvailableThemes(),
 					hideThinkingBlock: this.hideThinkingBlock,
+					contractTools: this.contractTools,
 					mermaidRenderingMode: this.settingsManager.getMermaidRenderingMode(),
 					collapseChangelog: this.settingsManager.getCollapseChangelog(),
 					enableInstallTelemetry: this.settingsManager.getEnableInstallTelemetry(),
@@ -6311,6 +6373,13 @@ export class InteractiveMode {
 						this.settingsManager.setHideThinkingBlock(hidden);
 						this.updateThinkingBlockVisibility();
 					},
+					onContractToolsChange: (contract) => {
+						this.settingsManager.setContractTools(contract);
+						this.contractTools = this.settingsManager.getContractTools();
+						this.toolContract?.setView(this.contractTools, this.toolOutputExpanded);
+						selector?.getSettingsList().updateValue("contract-tools", String(this.contractTools));
+						this.ui.requestRender();
+					},
 					onMermaidRenderingModeChange: (mode) => {
 						this.settingsManager.setMermaidRenderingMode(mode);
 						this.chatContainer.invalidate();
@@ -6352,6 +6421,7 @@ export class InteractiveMode {
 					onOutputPadChange: (padding) => {
 						this.settingsManager.setOutputPad(padding);
 						this.outputPad = padding;
+						this.toolContract?.setOutputPad(padding);
 						for (const container of [this.chatContainer, this.pendingMessagesContainer]) {
 							for (const child of container.children) {
 								if ("setOutputPad" in child && typeof child.setOutputPad === "function") {
@@ -6938,6 +7008,8 @@ export class InteractiveMode {
 						}
 
 						// Update UI
+						this.toolContract?.resetGroups();
+						this.toolContract?.clear();
 						this.chatContainer.clear();
 						this.renderInitialMessages();
 						if (result.editorText && !this.editor.getText().trim()) {
@@ -7747,7 +7819,10 @@ export class InteractiveMode {
 				return;
 			}
 			this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
+			this.contractTools = this.settingsManager.getContractTools();
 			this.outputPad = this.settingsManager.getOutputPad();
+			this.toolContract?.setView(this.contractTools, this.toolOutputExpanded);
+			this.toolContract?.setOutputPad(this.outputPad);
 			this.rebuildChatFromMessages();
 			chatRestoredBeforeSessionStart = true;
 		};
@@ -7762,6 +7837,9 @@ export class InteractiveMode {
 			}
 			setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
 			this.applyRuntimeSettings();
+			// resetExtensionUI() abandoned the previous overlay without settling it; only a fresh owner clears
+			// the latched `opening` flag so /agents and its shortcut work again after the reload.
+			this.bindSubagentUi(this.createExtensionUIContext().custom);
 			this.themeController.applyFromSettings();
 			this.setupAutocompleteProvider();
 			const runner = this.session.extensionRunner;
@@ -8215,6 +8293,8 @@ export class InteractiveMode {
 			if (result.cancelled) {
 				return;
 			}
+			this.toolContract?.resetGroups();
+			this.toolContract?.clear();
 			this.chatContainer.clear();
 			this.syncStartScreen?.();
 			if (!this.showStartScreen) {
@@ -8382,6 +8462,7 @@ export class InteractiveMode {
 	}
 
 	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
+		this.subagentUi?.dispose();
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);

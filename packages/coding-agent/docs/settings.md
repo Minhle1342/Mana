@@ -39,9 +39,14 @@ See [Choose a Model](models.md) for model selection and thinking controls.
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
+| `contractTools` | boolean | `true` | Summarize earlier tool calls in one clickable line above each assistant turn's thinking block. Set to `false` to show individual tool cards with their usual previews. |
 | `defaultTools` | `string[]` | `read`, `bash`, `edit`, `write` | Tools enabled at startup. Plain names replace the defaults; `+name` adds a tool and `-name` removes one. An empty array disables all built-in tools but not extension or SDK tools. |
 | `codemode.mode` | `"on"` \| `"only"` | `"on"` | How the `codemode` tool presents tools while it is active. `on`: declared tools get a note on calling them from scripts appended to their description, and `codemode` lists only tools that are not declared. `only`: `codemode` lists every tool scripts can call, and active built-in and extension tools are hidden from the model, so it reaches them through `codemode`. |
 | `codemode.inlineBudget` | number | `3000` | Estimated tokens (characters / 4) the `codemode` tool's description may spend on tool declarations. Tools that do not fit are left out and found with `searchTools()`. `0` lists only namespaces. |
+
+In interactive mode, contract tools summarizes the top-level tool calls in the current transcript, including calls still running. The line sits above the first thinking block of each assistant turn, or above its text when the turn has no thinking, and counts the tool calls since the previous assistant message, so each new task starts from zero. Clicking a label opens that group of cards and replaces the whole line with `Click again to contract!`; clicking it again contracts the group. Only one group per turn is open at a time, so the counts stay hidden while a group is open. The tool output expansion action (default `Ctrl+O`) temporarily shows and expands every card; press it again to restore the open groups. Turning contract tools off shows cards with their usual previews. Thinking visibility remains controlled separately by `hideThinkingBlock`.
+
+The summary follows the displayed session branch and the context retained after compaction. Each new user message starts the counts from zero and closes the open groups. Reloading the same transcript keeps groups open; switching sessions, tabs or branches closes them. Nested tool calls and user shell commands (`!` and `!!`) are not counted separately.
 
 Available built-in tools are `read`, `bash`, `powershell`, `edit`, `write`, `grep`, `find`, and `ls`. `defaultTools` can also name `codemode` and `tool_search`, which built-in extensions register inactive, `web_search` and `web_fetch`, which the built-in `web-search` and `web-fetch` extensions register active, and other extension tools registered inactive.
 
