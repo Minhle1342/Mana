@@ -288,11 +288,21 @@ describe("InteractiveMode /btw", () => {
 describe("BtwAnswer modal", () => {
 	beforeAll(() => initTheme("dark"));
 
+	it("shows the question behind the close hint in the header", () => {
+		const modal = new BtwAnswer("answer", "A đang hoạt động như thế nào?", getMarkdownTheme(), () => 24, vi.fn());
+		const plain = (width: number): string => modal.render(width)[1].replace(/\x1b\[[0-9;]*m/g, "");
+
+		expect(plain(100)).toContain("Side answer: A đang hoạt động như thế nào?");
+		expect(plain(100)).toContain("close");
+		// A narrow modal truncates the question, never the close hint.
+		expect(plain(40)).toContain("escape/ctrl+c close");
+	});
+
 	it("scrolls to the last line and stays inside the terminal", () => {
 		let rows = 24;
 		const onClose = vi.fn();
 		const answer = Array.from({ length: 200 }, (_, index) => `line ${index}`).join("\n\n");
-		const modal = new BtwAnswer(answer, getMarkdownTheme(), () => rows, onClose);
+		const modal = new BtwAnswer(answer, "why?", getMarkdownTheme(), () => rows, onClose);
 
 		const first = modal.render(60);
 		expect(first.length).toBeLessThanOrEqual(Math.floor(rows * 0.8));
@@ -317,7 +327,7 @@ describe("BtwAnswer modal", () => {
 
 	it("scrolls on the wheel and keeps the wheel inside the modal", () => {
 		const answer = Array.from({ length: 200 }, (_, index) => `line ${index}`).join("\n\n");
-		const modal = new BtwAnswer(answer, getMarkdownTheme(), () => 24, vi.fn());
+		const modal = new BtwAnswer(answer, "why?", getMarkdownTheme(), () => 24, vi.fn());
 		const wheel = (wheelDelta: number): TuiMouseEvent => ({
 			type: "wheel",
 			button: "none",

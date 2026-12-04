@@ -10,6 +10,7 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 	truncateToWidth,
+	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";
 import { keyHint } from "./keybinding-hints.ts";
@@ -18,6 +19,7 @@ import { keyHint } from "./keybinding-hints.ts";
 const CHROME_ROWS = 4;
 
 export class BtwAnswer implements Component {
+	private readonly question: string;
 	private readonly markdown: Markdown;
 	private readonly rows: () => number;
 	private readonly onClose: () => void;
@@ -25,7 +27,14 @@ export class BtwAnswer implements Component {
 	private contentLines = 0;
 	private viewportLines = 1;
 
-	constructor(answer: string, markdownTheme: MarkdownTheme, rows: () => number, onClose: () => void) {
+	constructor(
+		answer: string,
+		question: string,
+		markdownTheme: MarkdownTheme,
+		rows: () => number,
+		onClose: () => void,
+	) {
+		this.question = question;
 		this.markdown = new Markdown(answer, 1, 0, markdownTheme);
 		this.rows = rows;
 		this.onClose = onClose;
@@ -40,7 +49,11 @@ export class BtwAnswer implements Component {
 		this.scrollOffset = Math.max(0, Math.min(this.scrollOffset, content.length - this.viewportLines));
 
 		const border = theme.fg("border", "─".repeat(innerWidth));
-		const title = `${theme.fg("accent", "Side answer")} ${keyHint("tui.select.cancel", "close")}`;
+		const label = theme.fg("accent", "Side answer:");
+		const hint = keyHint("tui.select.cancel", "close");
+		// Truncate the question, not the line: the close hint has to stay readable for a long question.
+		const questionWidth = Math.max(1, innerWidth - visibleWidth(label) - visibleWidth(hint) - 3);
+		const title = `${label} ${truncateToWidth(this.question, questionWidth, "…")} ${hint}`;
 		const footer =
 			content.length > this.viewportLines
 				? theme.fg(

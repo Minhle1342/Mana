@@ -507,6 +507,7 @@ interface TabRetryUiState {
 
 /** The one `/btw` question the UI tracks, from dispatch until its modal closes. */
 interface BtwRequest {
+	question: string;
 	session: AgentSession;
 	controller: AbortController;
 	/** Leaf at dispatch; a result is dropped once the branch no longer contains it. */
@@ -5766,6 +5767,7 @@ export class InteractiveMode {
 			return true;
 		}
 		const request: BtwRequest = {
+			question,
 			session: this.session,
 			controller: new AbortController(),
 			leafId: this.session.sessionManager.getLeafId(),
@@ -5833,6 +5835,7 @@ export class InteractiveMode {
 	private showBtwAnswer(answer: string, request: BtwRequest): void {
 		const component = new BtwAnswer(
 			answer,
+			request.question,
 			this.getMarkdownThemeWithSettings(),
 			() => this.ui.terminal.rows,
 			() => this.cancelBtw(),
