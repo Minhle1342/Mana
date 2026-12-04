@@ -6,6 +6,7 @@
 
 - Added the built-in `web_fetch` tool: it fetches one absolute http(s) URL, converts HTML to readable text, and returns the final URL and content type. The downloaded body is capped at 2MB and the text is truncated like `read` (2000 lines or 50KB). Disable it with `-builtin:web-fetch`
 - Added a hint at the bottom of a running bash tool command naming `app.bash.background` (`alt+g` by default), which backgrounds it and keeps writing output to a temp file
+- Added a `"context"` delivery mode for prompts typed while the agent is streaming: `alt+n` (or RPC `streamingBehavior: "context"`, or `sendUserMessage(..., { deliverAs: "context" })`) adds a note to the current run wrapped in `<user_context>`, so the model treats it as additional context and keeps working on the original request. `steer` and `followUp` are unchanged
 
 ### Fixed
 

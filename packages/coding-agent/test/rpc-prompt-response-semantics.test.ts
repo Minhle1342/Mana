@@ -319,6 +319,48 @@ describe("RPC prompt response semantics", () => {
 		}
 	});
 
+	it("queues a context note during streaming and reports it as queued", async () => {
+		const { lineHandler, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 100 });
+
+		try {
+			lineHandler(JSON.stringify({ id: "ctx-start", type: "prompt", message: "Start" }));
+			await vi.waitFor(() => {
+				expect(getPromptResponses(rpcIo.outputLines, "ctx-start")).toHaveLength(1);
+			});
+
+			lineHandler(
+				JSON.stringify({
+					id: "ctx",
+					type: "prompt",
+					message: "Use the existing table name",
+					streamingBehavior: "context",
+				}),
+			);
+
+			await vi.waitFor(() => {
+				expect(getPromptResponses(rpcIo.outputLines, "ctx")).toEqual([
+					{
+						id: "ctx",
+						type: "response",
+						command: "prompt",
+						success: true,
+						data: { disposition: "queued" },
+					},
+				]);
+				expect(parseOutputLines(rpcIo.outputLines)).toContainEqual({
+					type: "queue_update",
+					steering: [],
+					followUp: [],
+					context: ["Use the existing table name"],
+				});
+			});
+
+			await sleep(150);
+		} finally {
+			await cleanup();
+		}
+	});
+
 	// #9803: a handler can consume A while independently queueing B; report A's outcome.
 	it.each(["steer", "follow_up"] as const)(
 		"reports %s as handled even when an extension queues another message",
@@ -355,6 +397,7 @@ describe("RPC prompt response semantics", () => {
 						type: "queue_update",
 						steering: type === "steer" ? ["B"] : [],
 						followUp: type === "follow_up" ? ["B"] : [],
+						context: [],
 					});
 				});
 				await vi.waitFor(() => {
@@ -395,6 +438,7 @@ describe("RPC prompt response semantics", () => {
 					type: "queue_update",
 					steering: type === "steer" ? ["B"] : [],
 					followUp: type === "follow_up" ? ["B"] : [],
+					context: [],
 				});
 			});
 		} finally {
@@ -447,6 +491,7 @@ describe("RPC prompt response semantics", () => {
 					data: {
 						steering: ["Change direction"],
 						followUp: ["Summarize when finished"],
+						context: [],
 					},
 				});
 			});

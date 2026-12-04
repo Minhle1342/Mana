@@ -43,7 +43,7 @@ async function bindSession() {
 	await session.bindExtensions({});
 	unsubscribe = session.subscribe((event) => {
 		if (event.type === "queue_update") {
-			console.log("Queued:", event.steering.length + event.followUp.length);
+			console.log("Queued:", event.steering.length + event.followUp.length + event.context.length);
 		}
 	});
 	return session;

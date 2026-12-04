@@ -146,7 +146,7 @@ describe("InteractiveMode keeps collapsed paste content when it moves a draft", 
 		const editor = new Editor(ui, getEditorTheme());
 		const host = {
 			editor,
-			clearAllQueues: () => ({ steering: [], followUp: ["queued follow-up"] }),
+			clearAllQueues: () => ({ steering: [], followUp: ["queued follow-up"], context: [] }),
 			updatePendingMessagesDisplay() {},
 		};
 		const restoreQueuedMessagesToEditor = Reflect.get(InteractiveMode.prototype, "restoreQueuedMessagesToEditor") as (

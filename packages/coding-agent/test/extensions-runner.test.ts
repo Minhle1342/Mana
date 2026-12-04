@@ -243,6 +243,30 @@ describe("ExtensionRunner", () => {
 			warnSpy.mockRestore();
 		});
 
+		it("blocks shortcuts for the reserved context-note action", async () => {
+			const contextKey = defaultKeybindings["app.message.context"] as KeyId;
+			const extCode = `
+				export default function(pi) {
+					pi.registerShortcut("${contextKey}", {
+						description: "Conflicts with the context note",
+						handler: async () => {},
+					});
+				}
+			`;
+			fs.writeFileSync(path.join(extensionsDir, "context-reserved.ts"), extCode);
+
+			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
+			const shortcuts = runner.getShortcuts(defaultKeybindings);
+
+			expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("conflicts with built-in shortcut"));
+			expect(shortcuts.has(contextKey)).toBe(false);
+
+			warnSpy.mockRestore();
+		});
+
 		it("blocks shortcuts for reserved actions even when rebound", async () => {
 			const extCode = `
 				export default function(pi) {

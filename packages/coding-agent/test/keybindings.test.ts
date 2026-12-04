@@ -69,6 +69,7 @@ describe("Windows keybinding defaults", () => {
 			windowsKeybindings ? "ctrl+down" : ["ctrl+shift+down", "ctrl+down"],
 		);
 		expect(KEYBINDINGS["app.message.dequeue"].defaultKeys).toBe(windowsKeybindings ? "alt+q" : "alt+up");
+		expect(KEYBINDINGS["app.message.context"].defaultKeys).toBe("alt+n");
 		expect(KEYBINDINGS["app.bash.background"].defaultKeys).toBe("alt+g");
 	});
 });

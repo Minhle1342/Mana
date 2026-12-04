@@ -61,7 +61,8 @@ export class DurableAgentManager {
 		return () => this.listeners.delete(listener);
 	}
 
-	private changed(): void {
+	/** Refreshes subscribers after child changes or navigation to another parent branch. */
+	changed(): void {
 		for (const listener of this.listeners) listener();
 	}
 

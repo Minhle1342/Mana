@@ -70,6 +70,10 @@ const APP_KEYBINDINGS = {
 		defaultKeys: windowsKeybindings ? "ctrl+q" : "alt+enter",
 		description: "Queue follow-up message",
 	},
+	"app.message.context": {
+		defaultKeys: "alt+n",
+		description: "Send as context to the running task",
+	},
 	"app.message.dequeue": {
 		defaultKeys: windowsKeybindings ? "alt+q" : "alt+up",
 		description: "Restore queued messages",

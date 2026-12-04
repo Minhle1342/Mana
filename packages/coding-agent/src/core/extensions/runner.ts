@@ -109,6 +109,7 @@ const RESERVED_KEYBINDINGS_FOR_EXTENSION_CONFLICTS = [
 	"app.editor.external",
 	"app.message.copy",
 	"app.message.followUp",
+	"app.message.context",
 	"tui.input.submit",
 	"tui.select.confirm",
 	"tui.select.cancel",
@@ -1537,7 +1538,7 @@ export class ExtensionRunner {
 		text: string,
 		images: ImageContent[] | undefined,
 		source: InputSource,
-		streamingBehavior?: "steer" | "followUp",
+		streamingBehavior?: "steer" | "followUp" | "context",
 	): Promise<InputEventResult> {
 		const ctx = this.createContext();
 		let currentText = text;

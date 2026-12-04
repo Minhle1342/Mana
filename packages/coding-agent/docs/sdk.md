@@ -65,9 +65,9 @@ After a runtime replacement, subscriptions belong to the old `AgentSession` and 
 
 `prompt()` handles extension commands and expands file-based prompt templates before ordinary user messages enter the agent. For an accepted agent run, it resolves after the run finishes, including automatic retries.
 
-A prompt sent while the session is already streaming must specify whether it should steer the current run or follow it. Calling `prompt()` without that choice rejects rather than guessing.
+A prompt sent while the session is already streaming must specify how to deliver it with `streamingBehavior`. Calling `prompt()` without that choice rejects rather than guessing.
 
-A steering message enters after the current assistant turn and its tool calls. A follow-up enters after the current run finishes its pending work. `steer()` and `followUp()` expose those behaviors directly and return `"queued"` if the input was queued (including after an extension transformed it), or `"handled"` if an extension consumed it.
+A `"steer"` message enters after the current assistant turn and its tool calls. A `"followUp"` message enters after the current run finishes its pending work. A `"context"` message is delivered at the same point as `"steer"`, wrapped in `<user_context sent_while_working="true">` with a note that it is additional context for the request in progress, so the model keeps working on the original task. `steer()` and `followUp()` expose the first two directly and return `"queued"` if the input was queued (including after an extension transformed it), or `"handled"` if an extension consumed it; `"context"` is only available through `prompt()` or `sendUserMessage(..., { deliverAs: "context" })`.
 
 `abort()` stops the active operation and waits for the session to become idle. `waitForIdle()` waits without aborting it.
 

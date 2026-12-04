@@ -23,6 +23,19 @@ export const BRANCH_SUMMARY_PREFIX = `The following is a summary of a branch tha
 
 export const BRANCH_SUMMARY_SUFFIX = `</summary>`;
 
+export const CONTEXT_NOTE_PREFIX = `<user_context sent_while_working="true">
+The user sent this while you were working. It is additional context for the request you are already working on, not a new request. Do not cancel or replace the original task: keep going and use this note where it applies.
+
+`;
+
+export const CONTEXT_NOTE_SUFFIX = `
+</user_context>`;
+
+/** Wrap a note sent while the agent is working in the frame that marks it as extra context. */
+export function contextNote(text: string): string {
+	return `${CONTEXT_NOTE_PREFIX}${text}${CONTEXT_NOTE_SUFFIX}`;
+}
+
 /**
  * Message type for bash executions via the ! command.
  */

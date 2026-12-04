@@ -111,9 +111,13 @@ export class SubagentUi {
 							}
 						}
 					};
-					this.selector = new SubagentSelector((id) => {
-						void select(id);
-					}, close);
+					this.selector = new SubagentSelector(
+						(id) => {
+							void select(id);
+						},
+						close,
+						() => tui.terminal.rows,
+					);
 					this.selector.setChildren(this.children);
 					component = this.selector;
 					return {

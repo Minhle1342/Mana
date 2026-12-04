@@ -186,7 +186,7 @@ describe("InteractiveMode pending user bash output", () => {
 			pendingMessagesContainer,
 			pendingBashComponents,
 			compactionQueuedMessages: [],
-			session: { getSteeringMessages: () => ["steer"], getFollowUpMessages: () => [] },
+			session: { getSteeringMessages: () => ["steer"], getFollowUpMessages: () => [], getContextMessages: () => [] },
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },
 			ui: { requestRender: vi.fn() },

@@ -9,9 +9,11 @@ export class SubagentSelector implements Component {
 	private selected = 0;
 	private readonly select: (id: string) => void;
 	private readonly back: () => void;
-	constructor(select: (id: string) => void, back: () => void) {
+	private readonly height: () => number;
+	constructor(select: (id: string) => void, back: () => void, height: () => number) {
 		this.select = select;
 		this.back = back;
+		this.height = height;
 	}
 	setChildren(children: readonly ChildSummary[]): void {
 		const selectedId = this.children[this.selected]?.id;
@@ -38,7 +40,13 @@ export class SubagentSelector implements Component {
 				width,
 			);
 		});
-		return [truncateToWidth(theme.bold("Subagents"), width), ...rows];
+		const height = Math.max(1, this.height());
+		const visible = Math.max(1, height - 1);
+		const start = Math.max(0, Math.min(this.selected - Math.floor(visible / 2), rows.length - visible));
+		return [
+			...(height > 1 ? [truncateToWidth(theme.bold("Subagents"), width)] : []),
+			...rows.slice(start, start + visible),
+		];
 	}
 	handleInput(data: string): void {
 		const keys = getKeybindings();

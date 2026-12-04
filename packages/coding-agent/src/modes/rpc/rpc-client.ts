@@ -198,7 +198,7 @@ export class RpcClient {
 	async prompt(
 		message: string,
 		images?: ImageContent[],
-		streamingBehavior?: "steer" | "followUp",
+		streamingBehavior?: "steer" | "followUp" | "context",
 	): Promise<PromptDisposition> {
 		const response = await this.send({ type: "prompt", message, images, streamingBehavior });
 		return this.getData<{ disposition: PromptDisposition }>(response).disposition;
@@ -228,9 +228,9 @@ export class RpcClient {
 	}
 
 	/**
-	 * Clear queued steering and follow-up messages, returning their text.
+	 * Clear queued steering, follow-up and context messages, returning their text.
 	 */
-	async clearQueue(): Promise<{ steering: string[]; followUp: string[] }> {
+	async clearQueue(): Promise<{ steering: string[]; followUp: string[]; context: string[] }> {
 		const response = await this.send({ type: "clear_queue" });
 		return this.getData(response);
 	}

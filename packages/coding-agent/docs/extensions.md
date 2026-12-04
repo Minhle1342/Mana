@@ -1125,9 +1125,10 @@ pi.on("input", async (event, ctx) => {
   // event.text - raw input (before skill/template expansion)
   // event.images - attached images, if any
   // event.source - "interactive" (typed), "rpc" (API), or "extension" (via sendUserMessage)
-  // event.streamingBehavior - "steer" | "followUp" | undefined
+  // event.streamingBehavior - "steer" | "followUp" | "context" | undefined
   //   undefined when idle, "steer" for mid-stream interrupts,
-  //   "followUp" for messages queued until the agent finishes
+  //   "followUp" for messages queued until the agent finishes,
+  //   "context" for notes the running task should treat as additional context
 
   // Transform: rewrite input before expansion
   if (event.text.startsWith("?quick "))
@@ -1665,6 +1666,7 @@ pi.sendUserMessage([
 // During streaming - must specify delivery mode
 pi.sendUserMessage("Focus on error handling", { deliverAs: "steer" });
 pi.sendUserMessage("And then summarize", { deliverAs: "followUp" });
+pi.sendUserMessage("The dev database is on port 5433", { deliverAs: "context" });
 
 // Opt in to extension command dispatch and skill/prompt template expansion
 pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
@@ -1674,6 +1676,7 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
 - `deliverAs` - Required when agent is streaming:
   - `"steer"` - Queues the message for delivery after the current assistant turn finishes executing its tool calls
   - `"followUp"` - Waits for agent to finish all tools
+  - `"context"` - Delivered at the same point as `"steer"`, wrapped in `<user_context>` and marked as additional context for the request already in progress, so the model keeps working on the original task
 - `expandPromptTemplates` - Dispatch extension commands and expand skill commands and prompt templates. Defaults to `false`.
 
 When not streaming, the message is sent immediately and triggers a new turn. When streaming without `deliverAs`, the message is rejected and Pi reports an extension error.

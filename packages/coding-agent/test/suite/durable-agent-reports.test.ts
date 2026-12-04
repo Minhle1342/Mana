@@ -80,6 +80,62 @@ function setup() {
 }
 
 describe("durable agent report admission", () => {
+	it("delivers every ready report before the recovered parent answers", async () => {
+		const { child, parent, origin, open, bind } = setup();
+		child.setResponses([childMessage([fauxText("reader result")]), childMessage([fauxText("tester result")])]);
+		const first = open();
+		await first.spawn("task", origin, "spawn", [
+			{ name: "reader", task: "read" },
+			{ name: "tester", task: "test" },
+		]);
+		await vi.waitFor(async () => expect(await first.reports()).toHaveLength(2));
+		await first.close();
+		const host = open();
+		let context = "";
+		const harness = await bind(host, {
+			responses: [
+				(request) => {
+					context = JSON.stringify(request.messages);
+					return fauxAssistantMessage("Recovered final answer");
+				},
+				fauxAssistantMessage("Must not start another turn"),
+			],
+		});
+		await vi.waitFor(() => expect(harness.eventsOfType("agent_settled")).toHaveLength(1));
+		expect(context).toContain("reader result");
+		expect(context).toContain("tester result");
+		expect(reportEntries(parent)).toHaveLength(2);
+		expect(await host.reports()).toEqual([]);
+		expect(await host.activeTask()).toBeUndefined();
+		expect(harness.getPendingResponseCount()).toBe(1);
+	});
+
+	it("delivers a deferred report when navigation returns to its origin branch", async () => {
+		const { child, parent, open, bind } = setup();
+		const fork = parent.getLeafId()!;
+		const origin = parent.appendMessage({ role: "user", content: "owning task", timestamp: 1 });
+		const originLeaf = parent.appendCustomEntry("origin", {});
+		parent.branch(fork);
+		parent.appendMessage({ role: "user", content: "another branch", timestamp: 1 });
+		child.setResponses([childMessage([fauxText("deferred result")])]);
+		const host = open();
+		const harness = await bind(host, { responses: [fauxAssistantMessage("Returned final answer")] });
+		const changed = vi.fn();
+		const unsubscribe = host.subscribe(changed);
+		await host.spawn("task", origin, "spawn", [{ name: "reader", task: "read" }]);
+		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+		expect(await host.reports()).toHaveLength(1);
+		expect(harness.eventsOfType("agent_settled")).toHaveLength(0);
+		changed.mockClear();
+		await harness.session.navigateTree(originLeaf, { summarize: false });
+		await vi.waitFor(() => expect(harness.eventsOfType("agent_settled")).toHaveLength(1));
+		expect(changed).toHaveBeenCalled();
+		expect(reportEntries(parent)).toHaveLength(1);
+		expect(reportEntries(parent)[0].content).toContain("deferred result");
+		expect(await host.reports()).toEqual([]);
+		unsubscribe();
+	});
+
 	it("delivers one report when the crash landed before the parent appended it", async () => {
 		const { child, parent, origin, open, bind } = setup();
 		child.setResponses([childMessage([fauxText("recovered answer")])]);

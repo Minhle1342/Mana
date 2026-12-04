@@ -10,14 +10,15 @@ type Handler = (event: unknown, ctx: ExtensionContext) => Promise<unknown>;
 /** Attaches the factory the way the resource loader does, recording each handler for replay. */
 function attach(factory: ExtensionFactory) {
 	const handlers = new Map<string, Handler>();
+	const sendMessage = vi.fn();
 	const pi = {
 		on: (event: string, handler: Handler) => {
 			handlers.set(event, handler);
 		},
-		sendMessage: vi.fn(),
+		sendMessage,
 	} as unknown as ExtensionAPI;
 	factory(pi);
-	return handlers;
+	return { handlers, sendMessage };
 }
 
 function createHost() {
@@ -47,14 +48,14 @@ describe("agent host lifecycle", () => {
 		const factory = createAgentLifecycle(host, SessionManager.inMemory());
 
 		const first = attach(factory);
-		await first.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx);
+		await first.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx);
 		expect(listeners.size).toBe(1);
 
-		await first.get("session_shutdown")?.({ type: "session_shutdown", reason: "reload" }, ctx);
+		await first.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "reload" }, ctx);
 		expect(listeners.size).toBe(0);
 
 		const second = attach(factory);
-		await second.get("session_start")?.({ type: "session_start", reason: "reload" }, ctx);
+		await second.handlers.get("session_start")?.({ type: "session_start", reason: "reload" }, ctx);
 		expect(listeners.size).toBe(1);
 		// A reload keeps the host: only a real shutdown closes it.
 		expect(close).not.toHaveBeenCalled();
@@ -64,10 +65,34 @@ describe("agent host lifecycle", () => {
 		const { host, listeners, close } = createHost();
 		const handlers = attach(createAgentLifecycle(host, SessionManager.inMemory()));
 
-		await handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx);
-		await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx);
+		await handlers.handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx);
+		await handlers.handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx);
 
 		expect(listeners.size).toBe(0);
 		expect(close).toHaveBeenCalledTimes(1);
+	});
+
+	it("admits one report batch when two wakes race for it", async () => {
+		const { host, listeners } = createHost();
+		// The report never persists here, so every wake's collect() returns the same draft.
+		Object.assign(host as unknown as Record<string, unknown>, {
+			activeTask: async () => ({ id: "task-1" }),
+			isTaskActive: () => true,
+			reports: async () => [
+				{ id: "r1", childId: "c1", name: "reader", outcome: { status: "answered", answer: "read" } },
+			],
+		});
+		const { handlers, sendMessage } = attach(createAgentLifecycle(host, SessionManager.inMemory()));
+
+		await handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx);
+		await handlers.get("turn_start")?.({ type: "turn_start" }, ctx);
+		sendMessage.mockClear();
+
+		// A report and a tree navigation arriving together: the second wake must not readmit the draft.
+		for (const listener of listeners) listener();
+		for (const listener of listeners) listener();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		expect(sendMessage).toHaveBeenCalledTimes(1);
 	});
 });

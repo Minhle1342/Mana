@@ -25,6 +25,7 @@ With images:
 
 - `"steer"`: Queue the message while the agent is running. It is delivered after the current assistant turn finishes executing its tool calls, before the next LLM call.
 - `"followUp"`: Wait until the agent finishes. Message is delivered only when agent stops.
+- `"context"`: Add context to the current run. Delivered like `"steer"`, but wrapped in `<user_context sent_while_working="true">` with a note that this is additional context for the request already being worked on, not a new request, so the model keeps the original task.
 
 If the agent is streaming and no `streamingBehavior` is specified, the command returns an error.
 
@@ -106,7 +107,7 @@ Response:
 
 ### clear_queue
 
-Remove queued steering and follow-up messages and return their text.
+Remove queued steering, follow-up, and context messages and return their text.
 
 ```json
 {"type": "clear_queue"}
@@ -120,7 +121,8 @@ Response:
   "success": true,
   "data": {
     "steering": ["Change direction"],
-    "followUp": ["Summarize when finished"]
+    "followUp": ["Summarize when finished"],
+    "context": ["Use the existing table name"]
   }
 }
 ```

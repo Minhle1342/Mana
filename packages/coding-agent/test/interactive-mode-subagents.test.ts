@@ -8,7 +8,7 @@ import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { SubagentConversation } from "../src/modes/interactive/components/subagent-conversation.ts";
 import { SubagentSelector } from "../src/modes/interactive/components/subagent-selector.ts";
 import { subagentStatusLine } from "../src/modes/interactive/components/subagent-status.ts";
-import { createInteractiveTui } from "../src/modes/interactive/interactive-mode.ts";
+import { createInteractiveTui, InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { SubagentUi } from "../src/modes/interactive/subagent-ui.ts";
 import type { Theme } from "../src/modes/interactive/theme/theme.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
@@ -104,12 +104,39 @@ describe("temporary read-only child presentation", () => {
 
 	it("drops expired IDs from selector navigation, including unopened children", () => {
 		const choose = vi.fn();
-		const selector = new SubagentSelector(choose, () => {});
+		const selector = new SubagentSelector(
+			choose,
+			() => {},
+			() => 24,
+		);
 		selector.setChildren([child("expired", "working")]);
 		selector.setChildren([]);
 		selector.handleInput("\r");
 		expect(choose).not.toHaveBeenCalled();
 		expect(selector.render(60).join("\n")).not.toContain("expired");
+	});
+
+	it("keeps the selected child visible when navigating and resizing a short terminal", () => {
+		const choose = vi.fn();
+		let height = 12;
+		const selector = new SubagentSelector(
+			choose,
+			() => {},
+			() => height,
+		);
+		selector.setChildren(Array.from({ length: 16 }, (_, index) => child(`child-${index + 1}`, "working")));
+		for (let index = 0; index < 15; index++) selector.handleInput("\x1b[B");
+		for (const rows of [12, 5, 1, 20]) {
+			height = rows;
+			const lines = selector.render(80);
+			expect(lines.length).toBeLessThanOrEqual(rows);
+			expect(lines.join("\n")).toContain("> Group 1: child-16");
+		}
+		selector.handleInput("\r");
+		expect(choose).toHaveBeenLastCalledWith("child-16");
+		for (let index = 0; index < 15; index++) selector.handleInput("\x1b[A");
+		height = 5;
+		expect(selector.render(80).join("\n")).toContain("> Group 1: child-1 (");
 	});
 
 	it("ignores user text and submission in the child screen, and permits back navigation", () => {
@@ -122,5 +149,77 @@ describe("temporary read-only child presentation", () => {
 		expect(back).not.toHaveBeenCalled();
 		screen.handleInput("\x1b");
 		expect(back).toHaveBeenCalledOnce();
+	});
+});
+
+describe("the /agents command", () => {
+	it("opens the selector for a working child from the editor submit handler and clears the draft", async () => {
+		let component: Component | undefined;
+		let editorText = "/agents";
+		const show: ExtensionUIContext["custom"] = async <T>(
+			factory: (
+				tui: TUI,
+				theme: Theme,
+				keys: KeybindingsManager,
+				done: (value: T) => void,
+			) => Component | Promise<Component>,
+		) =>
+			new Promise<T>((resolve) => {
+				void Promise.resolve(
+					factory(
+						{ requestRender: () => {}, terminal: { rows: 24 } } as TUI,
+						theme,
+						new KeybindingsManager(),
+						resolve,
+					),
+				).then((value) => {
+					component = value;
+					resolve(undefined as T);
+				});
+			});
+		const view = new SubagentUi({
+			host: {
+				list: async () => [child("worker", "working")],
+				subscribe: () => () => {},
+				observe: async () => {
+					throw new Error("not observed by this test");
+				},
+			},
+			show,
+			onStatus: () => {},
+			onError: () => {},
+		});
+		type SubmitContext = {
+			defaultEditor: { onSubmit?: (text: string) => void | Promise<void> };
+			editor: { setText: (text: string) => void };
+			subagentUi: SubagentUi;
+		};
+		const prototype = InteractiveMode.prototype as unknown as {
+			setupEditorSubmitHandler(this: SubmitContext): void;
+		};
+		const target: SubmitContext = {
+			defaultEditor: {},
+			editor: {
+				setText: (text: string) => {
+					editorText = text;
+				},
+			},
+			subagentUi: view,
+		};
+		const context = new Proxy(target, {
+			get(object, key, receiver) {
+				if (key in object) return Reflect.get(object, key, receiver);
+				const value = (prototype as unknown as Record<string, unknown>)[key as string];
+				return typeof value === "function" ? value.bind(receiver) : value;
+			},
+		});
+		prototype.setupEditorSubmitHandler.call(context);
+
+		await context.defaultEditor.onSubmit?.("  /agents  ");
+
+		expect(editorText).toBe("");
+		await vi.waitFor(() => expect(component).toBeDefined());
+		expect(component!.render(60).join("\n")).toContain("worker");
+		view.dispose();
 	});
 });

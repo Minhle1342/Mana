@@ -118,7 +118,7 @@ Use `toolCallId` to correlate the lifecycle. `partialResult` is the latest parti
 
 | Event | Fields | Meaning |
 |---|---|---|
-| `queue_update` | `steering`, `followUp` | The pending steering or follow-up queue changed. Both fields contain the complete current queue. |
+| `queue_update` | `steering`, `followUp`, `context` | The pending steering, follow-up, or context-note queue changed. Each field contains the complete current queue. |
 | `entry_appended` | `entry` | An extension appended a custom session entry through `pi.appendEntry()`. |
 | `session_info_changed` | `name` | The session display name changed. An absent `name` means it was cleared. |
 | `thinking_level_changed` | `level` | The active thinking level changed. |

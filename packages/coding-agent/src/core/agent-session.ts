@@ -118,7 +118,7 @@ import {
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
-import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
+import { type BashExecutionMessage, type CustomMessage, contextNote, convertToLlm } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
@@ -252,6 +252,7 @@ export type AgentSessionEvent =
 			type: "queue_update";
 			steering: readonly string[];
 			followUp: readonly string[];
+			context: readonly string[];
 	  }
 	| { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
 	| { type: "entry_appended"; entry: SessionEntry }
@@ -368,8 +369,11 @@ export interface PromptOptions {
 	expandPromptTemplates?: boolean;
 	/** Image attachments */
 	images?: ImageContent[];
-	/** When streaming, how to queue the message: "steer" (interrupt) or "followUp" (wait). Required if streaming. */
-	streamingBehavior?: "steer" | "followUp";
+	/**
+	 * When streaming, how to queue the message: "steer" (interrupt), "followUp" (wait), or
+	 * "context" (additional context for the request being worked on). Required if streaming.
+	 */
+	streamingBehavior?: "steer" | "followUp" | "context";
 	/** Source of input for extension input event handlers. Defaults to "interactive". */
 	source?: InputSource;
 	/** Internal hook used by RPC mode to observe how an accepted prompt was dispatched. Not called if the prompt is rejected. */
@@ -464,6 +468,8 @@ export class AgentSession {
 	private _steeringMessages: string[] = [];
 	/** Tracks pending follow-up messages for UI display. Removed when delivered. */
 	private _followUpMessages: string[] = [];
+	/** Raw text of context notes queued during a run, for display and restore. Removed when delivered. */
+	private _contextMessages: string[] = [];
 	/** Queued user messages whose images are normalized when they are delivered. */
 	private _queuedMessagesWithImages = new WeakSet<AgentMessage>();
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
@@ -1165,6 +1171,7 @@ export class AgentSession {
 			type: "queue_update",
 			steering: [...this._steeringMessages],
 			followUp: [...this._followUpMessages],
+			context: [...this._contextMessages],
 		});
 	}
 
@@ -1251,6 +1258,13 @@ export class AgentSession {
 				if (followUpIndex !== -1) {
 					this._followUpMessages.splice(followUpIndex, 1);
 					this._emitQueueUpdate();
+				} else {
+					// Check context notes, which are delivered wrapped, so match the framed text
+					const contextIndex = this._contextMessages.findIndex((text) => contextNote(text) === messageText);
+					if (contextIndex !== -1) {
+						this._contextMessages.splice(contextIndex, 1);
+						this._emitQueueUpdate();
+					}
 				}
 			}
 			// Normalize queued images at delivery, before events and persistence see the message,
@@ -2213,7 +2227,7 @@ export class AgentSession {
 		text: string,
 		images: ImageContent[] | undefined,
 		source: InputSource,
-		streamingBehavior?: "steer" | "followUp",
+		streamingBehavior?: "steer" | "followUp" | "context",
 	): Promise<{ text: string; images: ImageContent[] | undefined } | undefined> {
 		if (!this._extensionRunner.hasHandlers("input")) {
 			return { text, images };
@@ -2255,7 +2269,7 @@ export class AgentSession {
 	 * Send a prompt to the agent.
 	 * - Handles extension commands (registered via pi.registerCommand) immediately, even during streaming
 	 * - Expands file-based prompt templates by default
-	 * - During streaming, queues via steer() or followUp() based on streamingBehavior option
+	 * - During streaming, queues via steer(), followUp(), or a context note based on streamingBehavior option
 	 * - Validates model and API key before sending (when not streaming)
 	 * @throws Error if streaming and no streamingBehavior specified
 	 * @throws Error if no model selected or no API key available (when not streaming)
@@ -2324,15 +2338,17 @@ export class AgentSession {
 			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 		}
 
-		// If streaming, queue via steer() or followUp() based on option
+		// If streaming, queue via steer(), followUp() or a context note based on option
 		if (this.isStreaming) {
 			if (!options?.streamingBehavior) {
 				throw new Error(
-					"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
+					"Agent is already processing. Specify streamingBehavior ('steer', 'followUp', or 'context') to queue the message.",
 				);
 			}
 			if (options.streamingBehavior === "followUp") {
 				await this._queueFollowUp(expandedText, currentImages);
+			} else if (options.streamingBehavior === "context") {
+				await this._queueContext(expandedText, currentImages);
 			} else {
 				await this._queueSteer(expandedText, currentImages);
 			}
@@ -2515,6 +2531,22 @@ export class AgentSession {
 		this.agent.followUp(message);
 	}
 
+	/**
+	 * Internal: Queue a context note for the running task (already expanded, no extension command check).
+	 * Delivered like a steering message, but wrapped so the model keeps the original request.
+	 */
+	private async _queueContext(text: string, images?: ImageContent[]): Promise<void> {
+		this._contextMessages.push(text);
+		this._emitQueueUpdate();
+		const content: (TextContent | ImageContent)[] = [{ type: "text", text: contextNote(text) }];
+		if (images) {
+			content.push(...images);
+		}
+		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		if (images?.length) this._queuedMessagesWithImages.add(message);
+		this.agent.steer(message);
+	}
+
 	/** Replace a queued user message's images in place with normalized ones, appending hints to its text. */
 	private async _normalizeQueuedMessageImages(message: UserMessage): Promise<void> {
 		if (typeof message.content === "string") return;
@@ -2627,12 +2659,12 @@ export class AgentSession {
 	 * When the agent is streaming, use deliverAs to specify how to queue the message.
 	 *
 	 * @param content User message content (string or content array)
-	 * @param options.deliverAs Delivery mode when streaming: "steer" or "followUp"
+	 * @param options.deliverAs Delivery mode when streaming: "steer", "followUp", or "context"
 	 * @param options.expandPromptTemplates Whether to dispatch extension commands and expand skill commands and prompt templates. Default: false.
 	 */
 	async sendUserMessage(
 		content: string | (TextContent | ImageContent)[],
-		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
+		options?: { deliverAs?: "steer" | "followUp" | "context"; expandPromptTemplates?: boolean },
 	): Promise<void> {
 		// Normalize content to text string + optional images
 		let text: string;
@@ -2665,21 +2697,23 @@ export class AgentSession {
 	/**
 	 * Clear all queued messages and return them.
 	 * Useful for restoring to editor when user aborts.
-	 * @returns Object with steering and followUp arrays
+	 * @returns Object with steering, followUp, and context arrays
 	 */
-	clearQueue(): { steering: string[]; followUp: string[] } {
+	clearQueue(): { steering: string[]; followUp: string[]; context: string[] } {
 		const steering = [...this._steeringMessages];
 		const followUp = [...this._followUpMessages];
+		const context = [...this._contextMessages];
 		this._steeringMessages = [];
 		this._followUpMessages = [];
+		this._contextMessages = [];
 		this.agent.clearAllQueues();
 		this._emitQueueUpdate();
-		return { steering, followUp };
+		return { steering, followUp, context };
 	}
 
-	/** Number of pending messages (includes both steering and follow-up) */
+	/** Number of pending messages (includes steering, follow-up, and context notes) */
 	get pendingMessageCount(): number {
-		return this._steeringMessages.length + this._followUpMessages.length;
+		return this._steeringMessages.length + this._followUpMessages.length + this._contextMessages.length;
 	}
 
 	/** Get pending steering messages (read-only) */
@@ -2690,6 +2724,11 @@ export class AgentSession {
 	/** Get pending follow-up messages (read-only) */
 	getFollowUpMessages(): readonly string[] {
 		return this._followUpMessages;
+	}
+
+	/** Get pending context notes (read-only) */
+	getContextMessages(): readonly string[] {
+		return this._contextMessages;
 	}
 
 	get resourceLoader(): ResourceLoader {

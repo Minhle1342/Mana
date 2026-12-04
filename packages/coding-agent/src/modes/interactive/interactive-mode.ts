@@ -1271,6 +1271,7 @@ export class InteractiveMode {
 					rawKeyHint("!", "to run bash"),
 					rawKeyHint("!!", "to run bash (no context)"),
 					hint("app.message.followUp", "to queue follow-up"),
+					hint("app.message.context", "to add context"),
 					hint("app.message.dequeue", "to edit all queued messages"),
 					hint("app.clipboard.pasteImage", "to paste files on macOS, images, or text"),
 					rawKeyHint("drop files", "to attach"),
@@ -4042,6 +4043,7 @@ export class InteractiveMode {
 			() => void this.handleCopyCommand({ flashConfirmation: true, preferSelection: true }),
 		);
 		this.defaultEditor.onAction("app.message.followUp", () => this.handleFollowUp());
+		this.defaultEditor.onAction("app.message.context", () => this.handleContextMessage());
 		this.defaultEditor.onAction("app.message.dequeue", () => this.handleDequeue());
 		this.defaultEditor.onAction("app.bash.background", () => void this.handleBackgroundBash());
 		this.defaultEditor.onAction("app.session.new", () => this.handleClearCommand());
@@ -5707,6 +5709,19 @@ export class InteractiveMode {
 	}
 
 	private async handleFollowUp(): Promise<void> {
+		await this.submitWhileEditing("followUp");
+	}
+
+	/**
+	 * Alt+N sends the editor text as context for the running task: the model keeps working on the
+	 * original request and treats the note as additional information.
+	 */
+	private async handleContextMessage(): Promise<void> {
+		await this.submitWhileEditing("context");
+	}
+
+	/** Queues the editor text as `mode`, or submits it like Enter when the session is idle. */
+	private async submitWhileEditing(mode: "followUp" | "context"): Promise<void> {
 		const text = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
 		if (!text) return;
 		if (this.handleBtwCommand(text)) return;
@@ -5718,21 +5733,20 @@ export class InteractiveMode {
 				this.editor.setText("");
 				await this.session.prompt(text);
 			} else {
+				// A compaction replaces the history the note would attach to, so it cannot be context.
 				this.queueCompactionMessage(text, "followUp");
 			}
 			return;
 		}
 
-		// Alt+Enter queues a follow-up message (waits until agent finishes)
-		// This handles extension commands (execute immediately), prompt template expansion, and queueing
 		if (this.session.isStreaming) {
 			this.editor.addToHistory?.(text);
 			this.editor.setText("");
-			await this.session.prompt(text, { streamingBehavior: "followUp" });
+			await this.session.prompt(text, { streamingBehavior: mode });
 			this.updatePendingMessagesDisplay();
 			this.ui.requestRender();
 		}
-		// If not streaming, Alt+Enter acts like regular Enter (trigger onSubmit)
+		// When the session is not streaming both keys act like regular Enter (trigger onSubmit)
 		else if (this.editor.onSubmit) {
 			this.editor.setText("");
 			this.editor.onSubmit(text);
@@ -6014,7 +6028,7 @@ export class InteractiveMode {
 	 * Get all queued messages (read-only).
 	 * Combines session queue and compaction queue.
 	 */
-	private getAllQueuedMessages(): { steering: string[]; followUp: string[] } {
+	private getAllQueuedMessages(): { steering: string[]; followUp: string[]; context: string[] } {
 		return {
 			steering: [
 				...this.session.getSteeringMessages(),
@@ -6024,6 +6038,7 @@ export class InteractiveMode {
 				...this.session.getFollowUpMessages(),
 				...this.compactionQueuedMessages.filter((msg) => msg.mode === "followUp").map((msg) => msg.text),
 			],
+			context: [...this.session.getContextMessages()],
 		};
 	}
 
@@ -6031,8 +6046,8 @@ export class InteractiveMode {
 	 * Clear all queued messages and return their contents.
 	 * Clears both session queue and compaction queue.
 	 */
-	private clearAllQueues(): { steering: string[]; followUp: string[] } {
-		const { steering, followUp } = this.session.clearQueue();
+	private clearAllQueues(): { steering: string[]; followUp: string[]; context: string[] } {
+		const { steering, followUp, context } = this.session.clearQueue();
 		const compactionSteering = this.compactionQueuedMessages
 			.filter((msg) => msg.mode === "steer")
 			.map((msg) => msg.text);
@@ -6043,6 +6058,7 @@ export class InteractiveMode {
 		return {
 			steering: [...steering, ...compactionSteering],
 			followUp: [...followUp, ...compactionFollowUp],
+			context,
 		};
 	}
 
@@ -6052,11 +6068,19 @@ export class InteractiveMode {
 		for (const component of this.pendingBashComponents) {
 			this.pendingMessagesContainer.addChild(component);
 		}
-		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
-		if (steeringMessages.length > 0 || followUpMessages.length > 0) {
+		const {
+			steering: steeringMessages,
+			followUp: followUpMessages,
+			context: contextMessages,
+		} = this.getAllQueuedMessages();
+		if (steeringMessages.length > 0 || followUpMessages.length > 0 || contextMessages.length > 0) {
 			this.pendingMessagesContainer.addChild(new Spacer(1));
 			for (const message of steeringMessages) {
 				const text = theme.fg("dim", `Steering: ${message}`);
+				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
+			}
+			for (const message of contextMessages) {
+				const text = theme.fg("dim", `Context: ${message}`);
 				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
 			}
 			for (const message of followUpMessages) {
@@ -6070,8 +6094,8 @@ export class InteractiveMode {
 	}
 
 	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
-		const { steering, followUp } = this.clearAllQueues();
-		const allQueued = [...steering, ...followUp];
+		const { steering, followUp, context } = this.clearAllQueues();
+		const allQueued = [...steering, ...followUp, ...context];
 		if (allQueued.length === 0) {
 			this.updatePendingMessagesDisplay();
 			if (options?.abort) {
@@ -8208,6 +8232,7 @@ export class InteractiveMode {
 		const cycleModelBackward = this.getAppKeyDisplay("app.model.cycleBackward");
 		const copyMessage = this.getAppKeyDisplay("app.message.copy");
 		const followUp = this.getAppKeyDisplay("app.message.followUp");
+		const context = this.getAppKeyDisplay("app.message.context");
 		const dequeue = this.getAppKeyDisplay("app.message.dequeue");
 		const pasteImage = this.getAppKeyDisplay("app.clipboard.pasteImage");
 
@@ -8253,6 +8278,7 @@ export class InteractiveMode {
 | \`${externalEditor}\` | Edit message in external editor |
 | \`${copyMessage}\` | Copy selection or last assistant message |
 | \`${followUp}\` | Queue follow-up message |
+| \`${context}\` | Send as context to the running task |
 | \`${dequeue}\` | Restore queued messages |
 | \`${pasteImage}\` | Paste files on macOS, images, or text from clipboard |
 | \`/\` | Slash commands |

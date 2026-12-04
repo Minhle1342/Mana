@@ -43,26 +43,38 @@ export function createAgentLifecycle(host: DurableAgentManager, parent: SessionM
 		pi.on("session_start", async (_event, ctx) => {
 			const wake = async () => {
 				if (!ctx.isIdle() || wakePending) return;
-				const owner = await host.activeTask();
-				if (!owner || (owner.branchId && !parent.getBranch().some((entry) => entry.id === owner.branchId))) return;
-				const entries = await bridge.collect();
-				if (!ctx.isIdle() || wakePending || !host.isTaskActive(owner.id)) return;
-				if (owner.branchId && !parent.getBranch().some((entry) => entry.id === owner.branchId)) return;
-				// sendMessage can queue in memory. The bridge acknowledges only a later observed JSONL append.
-				const first = entries[0];
-				if (first?.type === "custom_message") {
-					wakePending = true;
-					pi.sendMessage(first, { triggerTurn: true, deliverAs: "followUp" });
-				} else if (bridge.needsContinuation()) {
-					wakePending = true;
-					pi.sendMessage(
-						{
-							customType: "agents-resume",
-							content: "Continue the unfinished task using the restored child results.",
-							display: false,
-						},
-						{ triggerTurn: true, deliverAs: "followUp" },
-					);
+				// Latch before the first await: a report and a tree navigation can both call wake() before either
+				// collects, and collect() returns the same unpersisted draft to both.
+				wakePending = true;
+				let sent = false;
+				try {
+					const owner = await host.activeTask();
+					if (!owner || (owner.branchId && !parent.getBranch().some((entry) => entry.id === owner.branchId)))
+						return;
+					const entries = await bridge.collect();
+					if (!ctx.isIdle() || !host.isTaskActive(owner.id)) return;
+					if (owner.branchId && !parent.getBranch().some((entry) => entry.id === owner.branchId)) return;
+					// sendMessage can queue in memory. The bridge acknowledges only a later observed JSONL append.
+					const messages = entries.filter((entry) => entry.type === "custom_message");
+					if (messages.length) {
+						// Append the whole ready batch before its last message starts the parent turn.
+						for (const [index, message] of messages.entries())
+							pi.sendMessage(message, { triggerTurn: index === messages.length - 1, deliverAs: "followUp" });
+						sent = true;
+					} else if (bridge.needsContinuation()) {
+						pi.sendMessage(
+							{
+								customType: "agents-resume",
+								content: "Continue the unfinished task using the restored child results.",
+								display: false,
+							},
+							{ triggerTurn: true, deliverAs: "followUp" },
+						);
+						sent = true;
+					}
+				} finally {
+					// Only an admitted batch waits for its turn; an empty or failed wake must not block later reports.
+					if (!sent) wakePending = false;
 				}
 			};
 			unsubscribe?.();
@@ -71,6 +83,9 @@ export function createAgentLifecycle(host: DurableAgentManager, parent: SessionM
 			});
 			await host.restore();
 			await wake();
+		});
+		pi.on("session_tree", () => {
+			host.changed();
 		});
 		pi.on("session_shutdown", async (event) => {
 			unsubscribe?.();

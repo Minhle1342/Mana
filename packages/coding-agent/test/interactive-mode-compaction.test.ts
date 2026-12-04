@@ -241,7 +241,7 @@ describe("InteractiveMode compaction events", () => {
 	test("routes interactive response aborts through AgentSession", () => {
 		const abort = vi.fn(async () => {});
 		const ui = {
-			clearAllQueues: () => ({ steering: [], followUp: [] }),
+			clearAllQueues: () => ({ steering: [], followUp: [], context: [] }),
 			updatePendingMessagesDisplay: vi.fn(),
 			session: { abort },
 		};
