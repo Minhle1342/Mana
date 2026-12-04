@@ -49,18 +49,19 @@ export class BtwAnswer implements Component {
 		this.scrollOffset = Math.max(0, Math.min(this.scrollOffset, content.length - this.viewportLines));
 
 		const border = theme.fg("border", "─".repeat(innerWidth));
-		const label = theme.fg("accent", "Side answer:");
+		const title = `${theme.fg("accent", "Side answer:")} ${this.question}`;
 		const hint = keyHint("tui.select.cancel", "close");
-		// Truncate the question, not the line: the close hint has to stay readable for a long question.
-		const questionWidth = Math.max(1, innerWidth - visibleWidth(label) - visibleWidth(hint) - 3);
-		const title = `${label} ${truncateToWidth(this.question, questionWidth, "…")} ${hint}`;
-		const footer =
+		const scroll =
 			content.length > this.viewportLines
 				? theme.fg(
 						"muted",
 						`${keyHint("tui.select.up", "↑")} ${keyHint("tui.select.down", "↓")}  ${this.scrollOffset + this.viewportLines}/${content.length}`,
 					)
 				: "";
+		// The close hint sits in the footer's right corner, so a long question or scroll count never pushes it out.
+		const scrollShown = truncateToWidth(scroll, Math.max(0, innerWidth - visibleWidth(hint) - 1), "…");
+		const gap = Math.max(0, innerWidth - visibleWidth(scrollShown) - visibleWidth(hint));
+		const footer = `${scrollShown}${" ".repeat(gap)}${hint}`;
 		return [
 			border,
 			truncateToWidth(` ${title}`, innerWidth, ""),
