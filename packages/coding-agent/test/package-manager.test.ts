@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DefaultPackageManager, type ProgressEvent, type ResolvedResource } from "../src/core/package-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 
+const homeDirectoryEnv = process.platform === "win32" ? "USERPROFILE" : "HOME";
+
 function normalizeForMatch(value: string): string {
 	return value.replace(/\\/g, "/");
 }
@@ -215,8 +217,9 @@ Content`,
 		});
 
 		it("should resolve symlinked user and project resources once", async () => {
-			const previousHome = process.env.HOME;
-			process.env.HOME = tempDir;
+			mkdirSync(join(tempDir, ".git"));
+			const previousHome = process.env[homeDirectoryEnv];
+			process.env[homeDirectoryEnv] = tempDir;
 
 			try {
 				const sharedDir = join(tempDir, "shared-resources");
@@ -244,14 +247,14 @@ Content`,
 
 				mkdirSync(join(agentDir), { recursive: true });
 				mkdirSync(join(tempDir, ".pi"), { recursive: true });
-				symlinkSync(sharedExtensionsDir, join(agentDir, "extensions"), "dir");
-				symlinkSync(sharedSkillsDir, join(agentDir, "skills"), "dir");
-				symlinkSync(sharedPromptsDir, join(agentDir, "prompts"), "dir");
-				symlinkSync(sharedThemesDir, join(agentDir, "themes"), "dir");
-				symlinkSync(sharedExtensionsDir, join(tempDir, ".pi", "extensions"), "dir");
-				symlinkSync(sharedSkillsDir, join(tempDir, ".pi", "skills"), "dir");
-				symlinkSync(sharedPromptsDir, join(tempDir, ".pi", "prompts"), "dir");
-				symlinkSync(sharedThemesDir, join(tempDir, ".pi", "themes"), "dir");
+				symlinkSync(sharedExtensionsDir, join(agentDir, "extensions"), "junction");
+				symlinkSync(sharedSkillsDir, join(agentDir, "skills"), "junction");
+				symlinkSync(sharedPromptsDir, join(agentDir, "prompts"), "junction");
+				symlinkSync(sharedThemesDir, join(agentDir, "themes"), "junction");
+				symlinkSync(sharedExtensionsDir, join(tempDir, ".pi", "extensions"), "junction");
+				symlinkSync(sharedSkillsDir, join(tempDir, ".pi", "skills"), "junction");
+				symlinkSync(sharedPromptsDir, join(tempDir, ".pi", "prompts"), "junction");
+				symlinkSync(sharedThemesDir, join(tempDir, ".pi", "themes"), "junction");
 
 				const result = await packageManager.resolve();
 
@@ -275,9 +278,9 @@ Content`,
 				expect(result.themes[0].metadata.scope).toBe("project");
 			} finally {
 				if (previousHome === undefined) {
-					delete process.env.HOME;
+					delete process.env[homeDirectoryEnv];
 				} else {
-					process.env.HOME = previousHome;
+					process.env[homeDirectoryEnv] = previousHome;
 				}
 			}
 		});
@@ -876,7 +879,7 @@ Content`,
 			const realAgentDir = join(tempDir, "dotfiles", "agent");
 			mkdirSync(realAgentDir, { recursive: true });
 			const linkedAgentDir = join(tempDir, "linked-agent");
-			symlinkSync(realAgentDir, linkedAgentDir, "dir");
+			symlinkSync(realAgentDir, linkedAgentDir, "junction");
 			packageManager = new DefaultPackageManager({
 				cwd: tempDir,
 				agentDir: linkedAgentDir,
@@ -1771,8 +1774,8 @@ Content`,
 	describe("pattern filtering in top-level arrays", () => {
 		// #10765
 		it("should expand ~ in exclusion and exact patterns", async () => {
-			const previousHome = process.env.HOME;
-			process.env.HOME = tempDir;
+			const previousHome = process.env[homeDirectoryEnv];
+			process.env[homeDirectoryEnv] = tempDir;
 
 			try {
 				const skillsDir = join(tempDir, "extra", "skills");
@@ -1793,9 +1796,9 @@ Content`,
 				expect(result.skills.some((r) => isDisabled(r, "exact-excluded/SKILL.md"))).toBe(true);
 			} finally {
 				if (previousHome === undefined) {
-					delete process.env.HOME;
+					delete process.env[homeDirectoryEnv];
 				} else {
-					process.env.HOME = previousHome;
+					process.env[homeDirectoryEnv] = previousHome;
 				}
 			}
 		});
@@ -2161,7 +2164,8 @@ Content`,
 		});
 
 		it("should resolve autoload-disabled package entries as positive-only without a global package", async () => {
-			vi.stubEnv("HOME", tempDir);
+			mkdirSync(join(tempDir, ".git"));
+			vi.stubEnv(homeDirectoryEnv, tempDir);
 			const pkgDir = join(tempDir, "positive-only-pkg");
 			mkdirSync(join(pkgDir, "extensions"), { recursive: true });
 			mkdirSync(join(pkgDir, "skills", "foo"), { recursive: true });
