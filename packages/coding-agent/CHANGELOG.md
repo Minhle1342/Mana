@@ -19,6 +19,7 @@
 ### Changed
 
 - Accepted Shift+Backspace and Shift+Delete in text inputs and decoded shifted CSI-u characters in Input and `/tree` search ([#12728](https://github.com/earendil-works/pi/pull/12728), [#12740](https://github.com/earendil-works/pi/pull/12740)).
+- Updated Mistral, OpenCode, and Cloudflare defaults to models available in their current catalogs.
 
 ### Fixed
 

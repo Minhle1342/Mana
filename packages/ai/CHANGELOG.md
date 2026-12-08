@@ -5,6 +5,7 @@
 ### Changed
 
 - Google OAuth client credentials are read from environment variables.
+- Updated the Qwen Token Plan Individual catalog to use the current `qwen4-max` model ID.
 
 ### Fixed
 
