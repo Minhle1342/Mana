@@ -122,6 +122,21 @@ Use a chain: first have scout find the read tool, then have planner suggest impr
 - `grep /pattern/ in ~/path` for grep
 - etc.
 
+## Shared /agents Views
+
+Every admitted child is also published to the built-in `/agents` UI (`Alt+A`, or a click on the status row),
+next to the children of the built-in Durable `agents` tool:
+
+- One row per slot, with the agent name, working directory and model. Duplicate agent names, parallel slots and
+  chain steps each keep their own identity, so nothing overwrites another view.
+- The read-only screen shows the child's committed messages, its streamed answer text while it is still answering,
+  and its tool calls with live progress. Opening or scrolling a screen never starts a process and never sends a
+  model request.
+- Chain steps that never dispatch after a failure are shown as `aborted` with `skipped` instead of staying pending.
+- Views are in memory only: they disappear when the parent task's final successful answer settles, on reload, and
+  on session disposal. They are not rebuilt from old tool cards. Cancellation, output caps, trust checks and the
+  tool results the model sees are unchanged.
+
 ## Agent Definitions
 
 Agents are markdown files with YAML frontmatter:

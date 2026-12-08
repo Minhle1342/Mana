@@ -143,3 +143,23 @@ describe("CustomEditor copy-selection keybinding", () => {
 		expect(clears).toBe(1);
 	});
 });
+
+describe("CustomEditor command palette keybinding", () => {
+	it("dispatches app.commands.select on F1 while autocomplete is open", async () => {
+		const keybindings = new KeybindingsManager();
+		setKeybindings(keybindings);
+		const editor = new CustomEditor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme, keybindings);
+		const opened = vi.fn();
+		editor.onAction("app.commands.select", opened);
+		editor.setAutocompleteProvider({
+			getSuggestions: async () => ({ items: [{ value: "/model", label: "model" }], prefix: "/" }),
+			applyCompletion: (lines) => ({ lines, cursorLine: 0, cursorCol: 0 }),
+		});
+
+		editor.handleInput("/");
+		await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+		editor.handleInput("\x1bOP"); // F1
+
+		expect(opened).toHaveBeenCalledTimes(1);
+	});
+});

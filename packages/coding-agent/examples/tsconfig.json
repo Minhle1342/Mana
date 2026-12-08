@@ -199,7 +199,8 @@
 		"./extensions/**/*",
 		"../../*/src/**/*.d.ts",
 		"../test/suite/regressions/8261-subagent-project-trust.test.ts",
-		"../test/subagent-extension.test.ts"
+		"../test/subagent-extension.test.ts",
+		"../test/suite/subagent-views.test.ts"
 	],
 	"exclude": [
 		"**/node_modules/**",

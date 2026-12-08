@@ -14,6 +14,23 @@ export interface ToolSummaryCount {
 	count: number;
 }
 
+/** Describe a tool group for either the live line or the completed summary. */
+export function toolLabel(name: string, count: number, running: boolean): string {
+	const files = count === 1 ? "a file" : `${count} files`;
+	switch (name) {
+		case "read":
+			return `${running ? "reading" : "read"} ${files}`;
+		case "bash":
+			return `${running ? "running" : "ran"} ${count === 1 ? "a command" : `${count} commands`}`;
+		case "edit":
+			return `${running ? "editing" : "edited"} ${files}`;
+		case "write":
+			return `${running ? "writing" : "wrote"} ${files}`;
+		default:
+			return `${running ? "using" : "used"} ${name}${count === 1 ? "" : ` ${count} times`}`;
+	}
+}
+
 /** One physical transcript line with cell-based click targets for each tool group. */
 export class ToolSummaryComponent implements Component {
 	private counts: readonly ToolSummaryCount[] = [];
@@ -21,6 +38,7 @@ export class ToolSummaryComponent implements Component {
 	private outputPad: number;
 	private onToggle: (name: string) => void;
 	private shown = true;
+	private belowCard = false;
 	private getExpandedTool?: () => string | undefined;
 
 	constructor(onToggle: (name: string) => void, outputPad = 1, getExpandedTool?: () => string | undefined) {
@@ -48,7 +66,14 @@ export class ToolSummaryComponent implements Component {
 		this.columns = [];
 	}
 
-	render(width: number): string[] {
+	setBelowCard(belowCard: boolean): void {
+		if (this.belowCard === belowCard) return;
+		this.belowCard = belowCard;
+		this.columns = [];
+	}
+
+	render(width: number, belowCard = false): string[] {
+		if (this.belowCard !== belowCard) return [];
 		this.columns = [];
 		if (!this.shown || this.counts.length === 0 || width <= this.outputPad * 2) return [];
 		let text = "";
@@ -57,26 +82,7 @@ export class ToolSummaryComponent implements Component {
 			if (expandedTool !== undefined && name !== expandedTool) continue;
 			if (text) text += ", ";
 			const start = visibleWidth(text);
-			let label: string;
-			if (expandedTool !== undefined) label = "Click again to contract!";
-			else
-				switch (name) {
-					case "read":
-						label = count === 1 ? "read a file" : `read ${count} files`;
-						break;
-					case "bash":
-						label = count === 1 ? "ran a command" : `ran ${count} commands`;
-						break;
-					case "edit":
-						label = count === 1 ? "edited a file" : `edited ${count} files`;
-						break;
-					case "write":
-						label = count === 1 ? "wrote a file" : `wrote ${count} files`;
-						break;
-					default:
-						label = count === 1 ? `used ${name}` : `used ${name} ${count} times`;
-				}
-			text += label;
+			text += expandedTool !== undefined ? "Click again to contract!" : toolLabel(name, count, false);
 			this.columns.push({ start: start + this.outputPad, end: visibleWidth(text) + this.outputPad, name });
 		}
 		const available = width - this.outputPad * 2;
@@ -92,7 +98,8 @@ export class ToolSummaryComponent implements Component {
 		return [" ".repeat(this.outputPad) + theme.fg("accent", shownText)];
 	}
 
-	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+	handleMouse(event: TuiMouseEvent, belowCard = false): TuiMouseEventResult | undefined {
+		if (this.belowCard !== belowCard) return undefined;
 		if (event.type !== "click" || event.button !== "left" || event.y !== 0) return undefined;
 		const hit = this.columns.find(({ start, end }) => event.x >= start && event.x < end);
 		if (!hit) return undefined;

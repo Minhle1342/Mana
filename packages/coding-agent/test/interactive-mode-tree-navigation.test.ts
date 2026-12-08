@@ -20,6 +20,7 @@ function createTreeUI() {
 		sessionManager,
 		settingsManager: SettingsManager.inMemory(),
 		session: {
+			sessionManager,
 			isStreaming: false,
 			isCompacting: false,
 			abort: vi.fn(async () => {
@@ -140,5 +141,24 @@ describe("InteractiveMode tree navigation availability", () => {
 		expect(ui.clearStatusIndicator).not.toHaveBeenCalled();
 		expect(ui.defaultEditor.onEscape).toBe(onEscape);
 		expect(ui.session.navigateTree).not.toHaveBeenCalled();
+	});
+
+	it("keeps a late navigation result out of another tab's chat and composer", async () => {
+		const { ui, select } = createTreeUI();
+		const completion = Promise.withResolvers<{ cancelled: boolean; editorText: string }>();
+		const started = Promise.withResolvers<void>();
+		const original = ui.session;
+		original.navigateTree.mockImplementation(() => {
+			started.resolve();
+			return completion.promise;
+		});
+		const operation = select();
+		await started.promise;
+		ui.session = { ...original, navigateTree: vi.fn() };
+		completion.resolve({ cancelled: false, editorText: "draft from the first tab" });
+		await operation;
+		expect(ui.session.navigateTree).not.toHaveBeenCalled();
+		expect(ui.renderInitialMessages).not.toHaveBeenCalled();
+		expect(ui.editor.setText).not.toHaveBeenCalled();
 	});
 });

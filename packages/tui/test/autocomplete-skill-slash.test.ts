@@ -2,7 +2,7 @@ import assert from "node:assert";
 import { describe, it } from "node:test";
 import { CombinedAutocompleteProvider } from "../src/autocomplete.ts";
 
-describe("CombinedAutocompleteProvider slash-command filter", () => {
+describe("CombinedAutocompleteProvider command suggestions", () => {
 	const commands = [
 		{ name: "skill:deep-research", description: "Multi-agent deep research" },
 		{ name: "skill:research-idea", description: "Refine a raw idea into a falsifiable seed" },
@@ -94,5 +94,33 @@ describe("CombinedAutocompleteProvider slash-command filter", () => {
 	it("keeps fuzzy skill-prefix shorthand working", async () => {
 		const items = await suggestionsFor("skbra");
 		assert.ok(items.includes("skill:brainstorm"));
+	});
+
+	async function atSuggestions(line: string) {
+		const provider = new CombinedAutocompleteProvider(commands, process.cwd());
+		const result = await provider.getSuggestions([line], 0, line.length, {
+			signal: new AbortController().signal,
+		});
+		assert.ok(result, `expected suggestions for "${line}"`);
+		return { provider, result };
+	}
+
+	it("lists skills for @skill: and completes to @skill:name", async () => {
+		const line = "@skill:idea";
+		const { provider, result } = await atSuggestions(line);
+		assert.equal(result.items[0]?.value, "@skill:research-idea");
+		const applied = provider.applyCompletion([line], 0, line.length, result.items[0]!, result.prefix);
+		assert.equal(applied.lines[0], "@skill:research-idea ");
+		assert.equal(applied.cursorCol, applied.lines[0]!.length);
+	});
+
+	it("includes skills for bare @ and @skill queries", async () => {
+		for (const line of ["@", "@skill"]) {
+			const { result } = await atSuggestions(line);
+			assert.ok(
+				result.items.some((item) => item.value === "@skill:brainstorm"),
+				line,
+			);
+		}
 	});
 });

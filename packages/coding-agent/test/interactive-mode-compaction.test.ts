@@ -256,14 +256,15 @@ describe("InteractiveMode compaction events", () => {
 	});
 
 	test("preserves steering behavior when flushing into an active agent run", async () => {
+		const session = {
+			clearQueue: vi.fn(),
+			prompt: vi.fn().mockResolvedValue(undefined),
+			steer: vi.fn().mockResolvedValue(undefined),
+			followUp: vi.fn().mockResolvedValue(undefined),
+		};
 		const fakeThis = {
-			compactionQueuedMessages: [{ text: "change direction", mode: "steer" as const }],
-			session: {
-				clearQueue: vi.fn(),
-				prompt: vi.fn().mockResolvedValue(undefined),
-				steer: vi.fn().mockResolvedValue(undefined),
-				followUp: vi.fn().mockResolvedValue(undefined),
-			},
+			compactionQueues: new WeakMap([[session, [{ text: "change direction", mode: "steer" as const }]]]),
+			session,
 			isExtensionCommand: vi.fn().mockReturnValue(false),
 			updatePendingMessagesDisplay: vi.fn(),
 			showError: vi.fn(),
@@ -277,7 +278,40 @@ describe("InteractiveMode compaction events", () => {
 		await flushCompactionQueue.call(fakeThis, { willRetry: false });
 
 		expect(fakeThis.session.prompt).toHaveBeenCalledWith("change direction", { streamingBehavior: "steer" });
-		expect(fakeThis.compactionQueuedMessages).toEqual([]);
+		expect(fakeThis.compactionQueues.has(session)).toBe(false);
 		expect(fakeThis.showError).not.toHaveBeenCalled();
+	});
+
+	test("delivers a queued prompt to the tab that completes compaction in the background", async () => {
+		const listeners: Array<(event: { type: "compaction_end"; willRetry: boolean }) => Promise<void>> = [];
+		const origin = {
+			prompt: vi.fn(async () => {}),
+			subscribe: (listener: (typeof listeners)[number]) => listeners.push(listener),
+		};
+		const foreground = { prompt: vi.fn(async () => {}) };
+		const context = {
+			compactionQueues: new WeakMap([[origin, [{ text: "after compaction", mode: "steer" }]]]),
+			session: foreground,
+			tabManager: { getActiveTab: () => ({ id: "tab-2" }) },
+			isExtensionCommand: () => false,
+			updatePendingMessagesDisplay: vi.fn(),
+			flushCompactionQueue: Reflect.get(InteractiveMode.prototype, "flushCompactionQueue"),
+		};
+		const runtime = { isSessionEnding: false };
+		Reflect.get(InteractiveMode.prototype, "setupTabListeners").call(context, {
+			id: "tab-1",
+			session: origin,
+			runtime,
+		});
+		runtime.isSessionEnding = true;
+		await listeners[0]({ type: "compaction_end", willRetry: false });
+		expect(origin.prompt).not.toHaveBeenCalled();
+		expect(context.compactionQueues.has(origin)).toBe(true);
+		runtime.isSessionEnding = false;
+		await listeners[0]({ type: "compaction_end", willRetry: false });
+		expect(origin.prompt).toHaveBeenCalledWith("after compaction", { streamingBehavior: "steer" });
+		expect(foreground.prompt).not.toHaveBeenCalled();
+		expect(context.updatePendingMessagesDisplay).not.toHaveBeenCalled();
+		expect(context.compactionQueues.has(origin)).toBe(false);
 	});
 });

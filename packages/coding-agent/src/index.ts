@@ -149,6 +149,7 @@ export type {
 	ReadToolCallEvent,
 	RegisteredCommand,
 	RegisteredTool,
+	RegisterSubagentViewHandler,
 	ResolvedCommand,
 	ResourcesDiscoverEvent,
 	ResourcesDiscoverResult,
@@ -336,6 +337,18 @@ export {
 	type SkillFrontmatter,
 } from "./core/skills.ts";
 export { createSyntheticSourceInfo } from "./core/source-info.ts";
+// Shared read-only child views: the /agents selector lists extension and Durable children alike
+// Subagent registry implementation stays private to the session that owns it
+export type {
+	ReadonlySubagentSource,
+	SubagentViewMessage,
+	SubagentViewMetadata,
+	SubagentViewPublisher,
+	SubagentViewSnapshot,
+	SubagentViewState,
+	SubagentViewSummary,
+	SubagentViewTool,
+} from "./core/subagent-views.ts";
 export { type EditDiffResult, generateDiffString, generateUnifiedPatch } from "./core/tools/edit-diff.ts";
 // Tools
 export {

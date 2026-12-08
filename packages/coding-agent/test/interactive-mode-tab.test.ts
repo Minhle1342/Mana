@@ -9,6 +9,7 @@ import { agentHosts } from "../src/core/durable/lifecycle.ts";
 import type { ChildSummary, DurableAgentManager } from "../src/core/durable/manager.ts";
 import type { ExtensionUIContext } from "../src/core/extensions/types.ts";
 import type { TabSlot } from "../src/core/session-tab-manager.ts";
+import type { ReadonlySubagentSource } from "../src/core/subagent-views.ts";
 import { createChatViewport } from "../src/modes/interactive/chat-viewport.ts";
 import { SubagentStatus } from "../src/modes/interactive/components/subagent-status.ts";
 import { TabBar } from "../src/modes/interactive/components/tab-bar.ts";
@@ -109,6 +110,18 @@ type TabRetryUiStateFixture = {
 
 const prototype = InteractiveMode.prototype as unknown as InteractiveModeTabContext;
 
+/** An extension source with no published children, as a fresh session starts. */
+function emptySubagentSource(): ReadonlySubagentSource {
+	return {
+		id: "extension",
+		list: async () => [],
+		subscribe: () => () => {},
+		observe: async () => {
+			throw new Error("no extension child is opened in this fixture");
+		},
+	};
+}
+
 function createMockTab(id: string, name: string, cwd = "/work/dir", isStreaming = false, isPersisted = true): TabSlot {
 	return {
 		id,
@@ -117,6 +130,7 @@ function createMockTab(id: string, name: string, cwd = "/work/dir", isStreaming 
 		session: {
 			isStreaming,
 			prompt: vi.fn(async () => {}),
+			subagentViews: emptySubagentSource(),
 			sessionManager: { isPersisted: () => isPersisted, getSessionFile: () => null },
 		} as unknown as any,
 		runtime: {
@@ -290,6 +304,56 @@ describe("InteractiveMode tab commands", () => {
 		expect(newSession).toHaveBeenCalled();
 		expect(clearStatusIndicator).toHaveBeenCalled();
 		expect(requestRender).toHaveBeenCalled();
+	});
+
+	it("does not clear the other tab's chat when /new completes in the background", async () => {
+		const replacement = Promise.withResolvers<{ cancelled: boolean }>();
+		const first = { newSession: () => replacement.promise };
+		const other = { newSession: vi.fn() };
+		const chatContainer = { clear: vi.fn() };
+		const host = { activeTabRuntime: first, chatContainer, clearStatusIndicator: vi.fn() };
+		const pending = prototype.handleClearCommand.call(host as unknown as InteractiveModeTabContext);
+		host.activeTabRuntime = other;
+		replacement.resolve({ cancelled: false });
+		await pending;
+		expect(chatContainer.clear).not.toHaveBeenCalled();
+		expect(other.newSession).not.toHaveBeenCalled();
+	});
+
+	it("keeps a late /reload callback out of the newly selected tab", async () => {
+		const reloading = Promise.withResolvers<void>();
+		const proceed = Promise.withResolvers<void>();
+		const first = {
+			isStreaming: false,
+			isCompacting: false,
+			reload: async ({ beforeSessionStart }: { beforeSessionStart: () => void }) => {
+				reloading.resolve();
+				await proceed.promise;
+				beforeSessionStart();
+			},
+		};
+		const host = {
+			session: first,
+			cancelBtw: vi.fn(),
+			resetExtensionUI: vi.fn(),
+			editor: new Container(),
+			editorContainer: new Container(),
+			ui: { setFocus: vi.fn(), requestRender: vi.fn() },
+			rebuildChatFromMessages: vi.fn(),
+			showError: vi.fn(),
+		};
+		const reload = Reflect.get(InteractiveMode.prototype, "handleReloadCommand") as (
+			this: typeof host,
+		) => Promise<void>;
+		const pending = reload.call(host);
+		await reloading.promise;
+		host.session = { ...first };
+		host.ui.setFocus.mockClear();
+		proceed.resolve();
+		await pending;
+		expect(host.rebuildChatFromMessages).not.toHaveBeenCalled();
+		expect(host.ui.setFocus).not.toHaveBeenCalled();
+		expect(host.showError).not.toHaveBeenCalled();
 	});
 
 	it("dispatches /tab rename to active tab or specified tab", async () => {
@@ -636,6 +700,7 @@ describe("InteractiveMode auto-retry across tabs", () => {
 				runtime: {
 					setBeforeSessionInvalidate: vi.fn(),
 					setRebindSession: vi.fn(),
+					setSessionFileReservation: vi.fn(),
 					takeUnreportedDiagnostics: () => [],
 					dispose: vi.fn(async () => {}),
 				},
@@ -1109,6 +1174,32 @@ describe("InteractiveMode tab state persistence", () => {
 
 describe("InteractiveMode first tab restore", () => {
 	beforeEach(() => initTheme("dark"));
+
+	it("restores the saved workspace of a first tab with no session file yet", async () => {
+		const root = await mkdtemp(join(tmpdir(), "pi-first-tab-cwd-"));
+		try {
+			const workspace = join(root, "workspace");
+			await mkdir(workspace);
+			const newSession = vi.fn(async () => ({ cancelled: false }));
+			const switchSession = vi.fn();
+			const context = {
+				tabManager: { getActiveTab: () => ({ runtime: { cwd: root, newSession, switchSession } }) },
+				createProjectTrustContext: vi.fn(),
+				showWarning: vi.fn(),
+			} as unknown as InteractiveModeTabContext;
+			const result = await prototype.resumeFirstTabSession.call(context, {
+				name: "Tab 1",
+				customName: false,
+				cwd: workspace,
+				sessionFile: join(workspace, "unflushed.jsonl"),
+			});
+			expect(result).toBe(true);
+			expect(newSession).toHaveBeenCalledWith(expect.objectContaining({ cwd: workspace }));
+			expect(switchSession).not.toHaveBeenCalled();
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 
 	it("resumes the saved session in the tab the entry point created", async () => {
 		const root = await mkdtemp(join(tmpdir(), "pi-first-tab-"));

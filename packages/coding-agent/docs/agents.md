@@ -34,13 +34,22 @@ Children use Durable coding tools; coding-agent extensions and MCP tools are not
 
 Open `/agents`, press `Alt+A` or click the status below the editor to inspect work.
 Rebind the shortcut with `app.agents.select` in `keybindings.json`. The selector and child screen
-are read only: use selection, scrolling and Escape to return to the parent. Typed text and paste
+are read only. Scroll to inspect the transcript, use `Ctrl+O` to toggle tool output, and press
+Escape to return to the parent. Typed text and paste
 cannot send work. Only main-agent tool calls can send, stop or archive children.
 
 The main agent's final successful answer ends the owning task. Remaining child requests and
 reporters are cancelled and drained. Every child screen expires, including unopened screens;
 the status row and selector entries disappear. Old IDs cannot be reopened or used in a later task.
 A later task creates fresh children without importing old child context.
+
+The same selector lists children published by extensions through `pi.registerSubagentView()`.
+Both sources appear together and are told apart only by their own stable identities, so two
+children with the same name stay separate rows. Extension views are presentation only: they are
+in memory, they are not restored after a reload or restart, and the UI grants no control over the
+process behind them. Their execution, cancellation and output limits stay the extension's own.
+They expire at the same successful-answer boundary as Durable children; an abort, a tool-calling
+message or an intermediate answer that continues the task leaves them inspectable.
 
 Closing pi during an unfinished task suspends its host. Reopening that parent session resumes
 unfinished work and admits eligible results into its original branch. A finalized task never

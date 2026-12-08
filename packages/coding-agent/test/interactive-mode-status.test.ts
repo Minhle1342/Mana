@@ -73,6 +73,10 @@ type ExtensionFixture = {
 };
 
 describe("InteractiveMode.showStatus", () => {
+	const { showStyledStatus } = InteractiveMode.prototype as unknown as {
+		showStyledStatus: (build: () => string) => void;
+	};
+
 	beforeAll(() => {
 		// showStatus uses the global theme instance
 		initTheme("dark");
@@ -82,6 +86,7 @@ describe("InteractiveMode.showStatus", () => {
 		const fakeThis: any = {
 			chatContainer: new Container(),
 			ui: { requestRender: vi.fn() },
+			showStyledStatus,
 			lastStatusSpacer: undefined,
 			lastStatusText: undefined,
 		};
@@ -101,6 +106,7 @@ describe("InteractiveMode.showStatus", () => {
 		const fakeThis: any = {
 			chatContainer: new Container(),
 			ui: { requestRender: vi.fn() },
+			showStyledStatus,
 			lastStatusSpacer: undefined,
 			lastStatusText: undefined,
 		};
@@ -185,7 +191,7 @@ describe("InteractiveMode pending user bash output", () => {
 			chatContainer: new Container(),
 			pendingMessagesContainer,
 			pendingBashComponents,
-			compactionQueuedMessages: [],
+			compactionQueues: new WeakMap(),
 			session: { getSteeringMessages: () => ["steer"], getFollowUpMessages: () => [], getContextMessages: () => [] },
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },

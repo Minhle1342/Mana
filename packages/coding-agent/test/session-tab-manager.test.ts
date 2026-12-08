@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../src/core/agent-session.ts";
-import type { AgentSessionRuntime, CreateAgentSessionRuntimeResult } from "../src/core/agent-session-runtime.ts";
+import { AgentSessionRuntime, type CreateAgentSessionRuntimeResult } from "../src/core/agent-session-runtime.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { SessionTabManager } from "../src/core/session-tab-manager.ts";
 
 const cwd = process.cwd();
@@ -126,6 +127,58 @@ describe("SessionTabManager", () => {
 		const disposeSpy = vi.spyOn(slot.runtime, "dispose");
 		await manager.removeTab(slot.id);
 		expect(disposeSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps one tab when both remaining tabs are closed during async disposal", async () => {
+		const manager = makeManager();
+		const second = await manager.addTab({ cwd });
+		const first = manager.getActiveTab()!;
+		const dispose = Promise.withResolvers<void>();
+		vi.mocked(first.runtime.dispose).mockReturnValue(dispose.promise);
+		const closing = manager.removeTab(first.id);
+		expect(await manager.removeTab(second.id)).toBe(false);
+		dispose.resolve();
+		expect(await closing).toBe(true);
+		expect(manager.getActiveTab()).toBe(second);
+	});
+
+	it("waits for the accepted replacement before closing a tab and rejects another replacement", async () => {
+		const original = Object.assign(mockSession(), { sessionManager: SessionManager.inMemory(cwd) });
+		const created = Promise.withResolvers<CreateAgentSessionRuntimeResult>();
+		const starting = Promise.withResolvers<void>();
+		const services = { ...mockRuntime().services, cwd };
+		const runtime = new AgentSessionRuntime(original, services, () => {
+			starting.resolve();
+			return created.promise;
+		});
+		const manager = new SessionTabManager({
+			firstRuntime: runtime,
+			createRuntimeFactory: makeFactory(),
+			agentDir: cwd,
+		});
+		await manager.addTab({ cwd });
+		const replacement = runtime.newSession();
+		await starting.promise;
+		expect(await runtime.newSession()).toEqual({ cancelled: true });
+		const closing = manager.removeTab("tab-1");
+		const next = mockSession();
+		created.resolve({ ...(await makeFactory()({ cwd })), session: next });
+		expect(await replacement).toEqual({ cancelled: false });
+		expect(await closing).toBe(true);
+		expect(original.dispose).toHaveBeenCalledOnce();
+		expect(next.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("reserves one session file across tabs until its pending open finishes", () => {
+		const manager = makeManager();
+		const path = join(cwd, "shared.jsonl");
+		const release = manager.reserveSessionFile(path);
+		expect(() => manager.reserveSessionFile(path)).toThrow("already open");
+		release();
+		const first = manager.getActiveTab()!;
+		Object.assign(first.session, { sessionManager: { getSessionFile: () => path } });
+		expect(() => manager.reserveSessionFile(path)).toThrow("already open");
+		expect(() => manager.reserveSessionFile(path, first.runtime)()).not.toThrow();
 	});
 
 	it("exposes distinct sessions per tab", async () => {

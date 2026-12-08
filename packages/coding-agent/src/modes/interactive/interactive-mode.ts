@@ -67,7 +67,11 @@ import {
 	VERSION,
 } from "../../config.ts";
 import { type AgentSession, type AgentSessionEvent, parseSkillBlock } from "../../core/agent-session.ts";
-import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
+import {
+	type AgentSessionRuntime,
+	SessionAlreadyOpenError,
+	SessionImportFileNotFoundError,
+} from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import {
 	CACHE_TTL_MS,
@@ -80,6 +84,7 @@ import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/ca
 import { findExtensionStackMatches, recordCrash, takeUnnotifiedCrash } from "../../core/crash-log.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
 import { agentHosts } from "../../core/durable/lifecycle.ts";
+import { createDurableSubagentSource } from "../../core/durable/view-source.ts";
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
@@ -126,6 +131,7 @@ import { SessionTabManager, type TabSlot } from "../../core/session-tab-manager.
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
+import type { ReadonlySubagentSource } from "../../core/subagent-views.ts";
 import { type PersistedTab, TabStateStore } from "../../core/tab-state.ts";
 import { isInstallTelemetryEnabled } from "../../core/telemetry.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
@@ -139,7 +145,7 @@ import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipb
 import { flushStdout } from "../../utils/flush-stdout.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensurePngTranscoder } from "../../utils/image-convert.ts";
-import { getCwdRelativePath, resolvePath, shortenHomePath } from "../../utils/paths.ts";
+import { getCwdRelativePath, pathsEqual, resolvePath, shortenHomePath } from "../../utils/paths.ts";
 import { getPiUserAgent } from "../../utils/pi-user-agent.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
@@ -182,6 +188,7 @@ import { ScopedModelsSelectorComponent } from "./components/scoped-models-select
 import { SessionSelectorComponent } from "./components/session-selector.ts";
 import { SettingsSelectorComponent } from "./components/settings-selector.ts";
 import { SkillInvocationMessageComponent } from "./components/skill-invocation-message.ts";
+import { type PaletteItem, SlashCommandPalette } from "./components/slash-command-palette.ts";
 import { StartScreen } from "./components/start-screen.ts";
 import { StartupBackdrop } from "./components/startup-backdrop.ts";
 import {
@@ -588,6 +595,7 @@ export class InteractiveMode {
 	private workspaceKey!: string;
 	/** True while reopening saved tabs: rebinds must not render per tab, and nothing is saved yet. */
 	private isRestoringTabs = false;
+	private tabSelection?: symbol;
 	private tabBar?: TabBar;
 	private renderer: TuiMainScreen | TuiAltScreen;
 	private ui: TUI;
@@ -604,6 +612,9 @@ export class InteractiveMode {
 	private editorComponentFactory: EditorFactory | undefined;
 	private autocompleteProvider: AutocompleteProvider | undefined;
 	private autocompleteProviderWrappers: AutocompleteProviderFactory[] = [];
+	private argumentCompletionCommands: string[] = [];
+	private commandPalette?: { controller: AbortController; overlay?: OverlayHandle };
+	private reloadBox?: Container;
 	private fdPath: string | undefined;
 	private editorContainer: Container;
 	private subagentUi?: SubagentUi;
@@ -683,15 +694,12 @@ export class InteractiveMode {
 	// Track pending bash components (shown in pending area, moved to chat on submit)
 	private pendingBashComponents: BashExecutionComponent[] = [];
 
-	// Auto-compaction state
-	private autoCompactionEscapeHandler?: () => void;
-
 	// Per-tab auto-retry UI state. Retry itself lives in each tab's AgentSession, so
 	// the Escape handler and the indicator must not leak between tabs.
 	private readonly retryUiByTab = new Map<string, TabRetryUiState>();
 
 	// Messages queued while compaction is running
-	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
+	private readonly compactionQueues = new WeakMap<AgentSession, CompactionQueuedMessage[]>();
 
 	// Shutdown state
 	private shutdownRequested = false;
@@ -1002,6 +1010,10 @@ export class InteractiveMode {
 				});
 			}
 		}
+
+		this.argumentCompletionCommands = [...slashCommands, ...extensionCommands]
+			.filter((command) => command.getArgumentCompletions)
+			.map((command) => command.name);
 
 		return new CombinedAutocompleteProvider(
 			[...slashCommands, ...templateCommands, ...extensionCommands, ...skillCommandList],
@@ -2286,27 +2298,30 @@ export class InteractiveMode {
 	 * Initialize the extension system with TUI-based UI context.
 	 */
 	private async bindCurrentSessionExtensions(): Promise<void> {
+		const session = this.session;
+		const runtime = this.activeTabRuntime;
 		const uiContext = this.createExtensionUIContext();
-		await this.session.bindExtensions({
+		await session.bindExtensions({
 			uiContext,
 			mode: "tui",
 			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
+				if (this.session === session) this.restoreQueuedMessagesToEditor({ abort: true });
+				else void session.abort();
 			},
 			commandContextActions: {
-				waitForIdle: () => this.session.waitForIdle(),
+				waitForIdle: () => session.waitForIdle(),
 				newSession: async (options) => {
-					this.clearStatusIndicator();
+					if (this.session === session) this.clearStatusIndicator();
 					try {
-						return await this.activeTabRuntime.newSession(options);
+						return await runtime.newSession(options);
 					} catch (error: unknown) {
 						return this.handleFatalRuntimeError("Failed to create session", error);
 					}
 				},
 				fork: async (entryId, options) => {
 					try {
-						const result = await this.activeTabRuntime.fork(entryId, options);
-						if (!result.cancelled) {
+						const result = await runtime.fork(entryId, options);
+						if (!result.cancelled && this.activeTabRuntime === runtime) {
 							this.editor.setText(result.selectedText ?? "");
 							this.showStatus("Forked to new session");
 						}
@@ -2316,7 +2331,7 @@ export class InteractiveMode {
 					}
 				},
 				navigateTree: async (targetId, options) => {
-					const result = await this.session.navigateTree(targetId, {
+					const result = await session.navigateTree(targetId, {
 						summarize: options?.summarize,
 						customInstructions: options?.customInstructions,
 						replaceInstructions: options?.replaceInstructions,
@@ -2324,6 +2339,10 @@ export class InteractiveMode {
 					});
 					if (result.cancelled) {
 						return { cancelled: true };
+					}
+					if (this.session !== session) {
+						void this.flushCompactionQueue({ willRetry: false, session });
+						return { cancelled: false };
 					}
 
 					this.toolContract?.resetGroups();
@@ -2338,10 +2357,11 @@ export class InteractiveMode {
 					return { cancelled: false };
 				},
 				switchSession: async (sessionPath, options) => {
-					return this.handleResumeSession(sessionPath, options);
+					return this.handleResumeSession(sessionPath, options, runtime);
 				},
 				reload: async () => {
-					await this.handleReloadCommand();
+					if (this.session === session) await this.handleReloadCommand();
+					else await session.reload();
 				},
 			},
 			shutdownHandler: () => {
@@ -2354,8 +2374,9 @@ export class InteractiveMode {
 				this.showExtensionError(error.extensionPath, error.error, error.stack);
 			},
 		});
+		if (this.session !== session) return;
 
-		setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
+		setRegisteredThemes(session.resourceLoader.getThemes().themes);
 		this.setupAutocompleteProvider();
 
 		const extensionRunner = this.session.extensionRunner;
@@ -2366,23 +2387,37 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * Re-create the subagent overlay owner for the current session's agent host.
+	 * Re-create the subagent overlay owner for the current session's read-only child sources.
 	 * Must run after any extension rebind so a stale overlay state machine cannot stay latched.
 	 */
 	private bindSubagentUi(show: ExtensionUIContext["custom"]): void {
 		this.subagentUi?.dispose();
 		const host = agentHosts.get(this.session);
-		this.subagentUi = host
-			? new SubagentUi({
-					host,
-					show,
-					onStatus: (children) => {
-						this.subagentStatus.setChildren(children);
-						this.ui.requestRender();
-					},
-					onError: (message) => this.showError(message),
-				})
-			: undefined;
+		// The extension source is always bound: children can exist with Durable agents disabled.
+		const sources: ReadonlySubagentSource[] = [this.session.subagentViews];
+		if (host) sources.push(createDurableSubagentSource(host));
+		this.subagentUi = new SubagentUi({
+			sources,
+			show,
+			renderContext: () => ({
+				cwd: this.sessionManager.getCwd(),
+				markdownTheme: this.getMarkdownThemeWithSettings(),
+				markdownTransformers: this.getMarkdownTransformers(),
+				hideThinkingBlock: this.hideThinkingBlock,
+				hiddenThinkingLabel: this.hiddenThinkingLabel,
+				toolOptions: {
+					showImages: this.settingsManager.getShowImages(),
+					imageWidthCells: this.settingsManager.getImageWidthCells(),
+					outputPad: this.outputPad,
+				},
+				resolveToolRenderers: (name) => this.getRegisteredToolDefinition(name),
+			}),
+			onStatus: (children) => {
+				this.subagentStatus.setChildren(children);
+				this.ui.requestRender();
+			},
+			onError: (message) => this.showError(message),
+		});
 	}
 
 	private applyFullscreenScrollbarSetting(): void {
@@ -2444,6 +2479,18 @@ export class InteractiveMode {
 
 	private async rebindCurrentSession(options: { renderBeforeBind?: boolean } = {}): Promise<void> {
 		const session = this.session;
+		this.commandPalette?.controller.abort();
+		this.commandPalette?.overlay?.hide();
+		this.commandPalette = undefined;
+		if (this.reloadBox && this.editorContainer.children.includes(this.reloadBox)) {
+			this.editorContainer.clear();
+			this.editorContainer.addChild(this.editor);
+			this.ui.setFocus(this.editor);
+		}
+		this.reloadBox = undefined;
+		if (this.activeStatusIndicator?.kind === "compaction" || this.activeStatusIndicator?.kind === "branchSummary") {
+			this.clearStatusIndicator();
+		}
 		this.subagentUi?.dispose();
 		this.subagentUi = undefined;
 
@@ -2455,6 +2502,7 @@ export class InteractiveMode {
 
 		if (options.renderBeforeBind) {
 			this.renderCurrentSessionState();
+			if (session.isCompacting) this.updatePendingMessagesDisplay();
 			this.subscribeToAgent();
 		}
 
@@ -2475,6 +2523,7 @@ export class InteractiveMode {
 	}
 
 	private configureTabRuntime(runtime: AgentSessionRuntime, tabId: string): void {
+		runtime.setSessionFileReservation((path) => this.tabManager.reserveSessionFile(path, runtime));
 		runtime.setBeforeSessionInvalidate(() => {
 			// The tab's session is being replaced or disposed: its retry UI dies with it.
 			this.resetTabRetryUi(tabId);
@@ -2491,8 +2540,10 @@ export class InteractiveMode {
 			if (this.tabManager?.getActiveTab()?.runtime === runtime) {
 				// While restoring, init() renders once after every tab exists instead of once per tab.
 				await this.rebindCurrentSession({ renderBeforeBind: !this.isRestoringTabs });
-				this.themeController.applyFromSettings();
-				this.showRuntimeDiagnostics(runtime.takeUnreportedDiagnostics());
+				if (this.session === newSession) {
+					this.themeController.applyFromSettings();
+					this.showRuntimeDiagnostics(runtime.takeUnreportedDiagnostics());
+				}
 			}
 			// `/cd`, `/new`, and `/resume` replace the session behind a tab: its cwd and file moved.
 			this.saveTabState();
@@ -2500,7 +2551,16 @@ export class InteractiveMode {
 	}
 
 	private setupTabListeners(slot: TabSlot): void {
-		slot.session.subscribe(async (event) => {
+		const session = slot.session;
+		session.subscribe(async (event) => {
+			if (slot.session !== session) return;
+			if (
+				event.type === "compaction_end" &&
+				!slot.runtime.isSessionEnding &&
+				this.tabManager.getActiveTab()?.id !== slot.id
+			) {
+				void this.flushCompactionQueue({ willRetry: event.willRetry, session });
+			}
 			if (event.type === "agent_start") this.resetTabRetryUi(slot.id);
 			if (event.type === "agent_start" || event.type === "agent_end" || event.type === "agent_settled") {
 				this.refreshTabBar();
@@ -2565,7 +2625,11 @@ export class InteractiveMode {
 		const switched = await this.tabManager.switchTab(id);
 		if (!switched) return;
 		if (previous) this.detachTabRetryUi(previous.id);
+		if (this.tabManager.getActiveTab()?.id !== id) return;
+		const selection = Symbol();
+		this.tabSelection = selection;
 		await this.rebindCurrentSession({ renderBeforeBind: !this.isRestoringTabs });
+		if (this.tabSelection !== selection) return;
 		const next = this.tabManager.getActiveTab();
 		if (next) this.attachTabRetryUi(next);
 		this.saveTabState();
@@ -2604,9 +2668,13 @@ export class InteractiveMode {
 			return;
 		}
 		const wasActive = this.tabManager.getActiveTab()?.id === id;
+		const selection = this.tabSelection;
+		if (!(await this.tabManager.removeTab(id))) {
+			this.showWarning("Tab is already closing or is the last open tab");
+			return;
+		}
 		this.resetTabRetryUi(id);
-		await this.tabManager.removeTab(id);
-		if (wasActive) {
+		if (wasActive && this.tabSelection === selection) {
 			const active = this.tabManager.getActiveTab();
 			if (active) {
 				await this.rebindCurrentSession({ renderBeforeBind: true });
@@ -2704,20 +2772,30 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * Resume the saved session in the tab the entry point already created, so a restored layout keeps its
-	 * first conversation too. A session that is gone or cannot open leaves the new session in place;
-	 * it reports false only when an existing session could not be opened, so its path survives.
+	 * Restore the first tab's conversation and workspace, even if no conversation was saved yet.
+	 * An incomplete restore leaves the saved layout available for a later retry.
 	 */
 	private async resumeFirstTabSession(tab: PersistedTab): Promise<boolean> {
 		const runtime = this.tabManager.getActiveTab()?.runtime;
-		if (!runtime || tab.sessionFile === null || !fs.existsSync(tab.sessionFile)) return true;
-		if (runtime.session.sessionManager.getSessionFile() === tab.sessionFile) return true;
+		if (!runtime) return false;
 		try {
-			await runtime.switchSession(tab.sessionFile, {
-				cwdOverride: fs.existsSync(tab.cwd) ? tab.cwd : undefined,
-				projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
-			});
-			return true;
+			const projectTrustContextFactory = (cwd: string) => this.createProjectTrustContext(cwd);
+			if (tab.sessionFile && fs.existsSync(tab.sessionFile)) {
+				if (
+					runtime.session.sessionManager.getSessionFile() === tab.sessionFile &&
+					pathsEqual(runtime.cwd, tab.cwd)
+				) {
+					return true;
+				}
+				const result = await runtime.switchSession(tab.sessionFile, {
+					cwdOverride: fs.existsSync(tab.cwd) ? tab.cwd : undefined,
+					projectTrustContextFactory,
+				});
+				return !result.cancelled;
+			}
+			if (pathsEqual(runtime.cwd, tab.cwd)) return true;
+			const result = await runtime.newSession({ cwd: tab.cwd, projectTrustContextFactory });
+			return !result.cancelled;
 		} catch (error: unknown) {
 			this.showWarning(
 				`Could not resume tab "${tab.name}": ${error instanceof Error ? error.message : String(error)}`,
@@ -3032,7 +3110,6 @@ export class InteractiveMode {
 		this.chatContainer.clear();
 		this.pendingMessagesContainer.clear();
 		this.pendingBashComponents = [];
-		this.compactionQueuedMessages = [];
 		this.streamingComponent = undefined;
 		this.streamingMessage = undefined;
 		this.pendingTools.clear();
@@ -3995,7 +4072,10 @@ export class InteractiveMode {
 		// Set up handlers on defaultEditor - they use this.editor for text access
 		// so they work correctly regardless of which editor is active
 		this.defaultEditor.onEscape = () => {
-			if (this.session.isStreaming) {
+			if (this.session.isCompacting) {
+				this.session.abortCompaction();
+				this.session.abortBranchSummary();
+			} else if (this.session.isStreaming) {
 				this.restoreQueuedMessagesToEditor({ abort: true });
 			} else if (this.session.isBashRunning) {
 				this.session.abortBash();
@@ -4033,6 +4113,7 @@ export class InteractiveMode {
 		// Global debug handler on TUI (works regardless of focus)
 		this.ui.onDebug = () => this.handleDebugCommand();
 		this.defaultEditor.onAction("app.model.select", () => this.showModelSelector());
+		this.defaultEditor.onAction("app.commands.select", () => void this.showSlashCommandPalette());
 		this.defaultEditor.onAction("app.agents.select", () => {
 			void this.subagentUi?.open();
 		});
@@ -4176,8 +4257,8 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/import" || text.startsWith("/import ")) {
-				await this.handleImportCommand(text);
 				this.editor.setText("");
+				await this.handleImportCommand(text);
 				return;
 			}
 			if (text === "/share") {
@@ -4247,17 +4328,22 @@ export class InteractiveMode {
 					return;
 				}
 				this.clearStatusIndicator();
+				const runtime = this.activeTabRuntime;
 				try {
-					const result = await this.activeTabRuntime.newSession({
+					const result = await runtime.newSession({
 						cwd: targetPath,
 						projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 					});
-					if (result.cancelled) {
+					if (result.cancelled || this.activeTabRuntime !== runtime) {
 						return;
 					}
-					this.showStatus(`Switched workspace to: ${this.sessionManager.getCwd()}`);
+					this.showStatus(`Switched workspace to: ${runtime.cwd}`);
 				} catch (error: unknown) {
-					this.showError(`Failed to switch workspace: ${error instanceof Error ? error.message : String(error)}`);
+					if (this.activeTabRuntime === runtime) {
+						this.showError(
+							`Failed to switch workspace: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					}
 				}
 				return;
 			}
@@ -4302,19 +4388,22 @@ export class InteractiveMode {
 					return;
 				}
 				this.clearStatusIndicator();
-				const leafId = this.session.checkpointManager.getRevertLeafId();
+				const session = this.session;
+				const leafId = session.checkpointManager.getRevertLeafId();
 				try {
-					await this.session.checkpointManager.revertUndo();
+					await session.checkpointManager.revertUndo();
 				} catch (error: unknown) {
+					if (this.session !== session) return;
 					this.showError(`Failed to revert: ${error instanceof Error ? error.message : String(error)}`);
 					return;
 				}
 				if (!leafId) {
-					this.showStatus("Reverted undo: code changes restored.");
+					if (this.session === session) this.showStatus("Reverted undo: code changes restored.");
 					return;
 				}
 				try {
-					const navigation = await this.session.navigateTree(leafId, { summarize: false });
+					const navigation = await session.navigateTree(leafId, { summarize: false });
+					if (this.session !== session) return;
 					if (navigation.cancelled) {
 						this.showWarning("Restored code changes, but the conversation was not moved forward.");
 						return;
@@ -4322,6 +4411,7 @@ export class InteractiveMode {
 					this.applyTreeNavigation(navigation);
 					this.showStatus("Reverted undo: code changes and conversation restored.");
 				} catch (error: unknown) {
+					if (this.session !== session) return;
 					this.showWarning(
 						`Restored code changes, but moving the conversation forward failed: ${error instanceof Error ? error.message : String(error)}`,
 					);
@@ -4461,7 +4551,10 @@ export class InteractiveMode {
 
 	private subscribeToAgent(): void {
 		const slot = this.tabManager?.getActiveTab();
-		this.unsubscribe = this.session.subscribe(async (event) => {
+		const session = this.session;
+		this.unsubscribe = session.subscribe(async (event) => {
+			if (this.session !== session) return;
+			if (event.type === "compaction_end" && slot?.runtime.isSessionEnding) return;
 			await this.handleEvent(event, slot);
 		});
 	}
@@ -4663,6 +4756,7 @@ export class InteractiveMode {
 					this.pendingTools.set(event.toolCallId, component);
 				}
 				component.markExecutionStarted();
+				this.toolContract?.startRunning(event.toolCallId, event.toolName);
 				this.ui.requestRender();
 				break;
 			}
@@ -4677,6 +4771,7 @@ export class InteractiveMode {
 			}
 
 			case "tool_execution_end": {
+				this.toolContract?.endRunning(event.toolCallId);
 				if (event.isError) this.maybeShowInstallChangeWarning();
 				const component = this.pendingTools.get(event.toolCallId);
 				if (component) {
@@ -4688,6 +4783,7 @@ export class InteractiveMode {
 			}
 
 			case "agent_end":
+				this.toolContract?.clearRunning();
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
 				}
@@ -4713,11 +4809,6 @@ export class InteractiveMode {
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
 				}
-				// Keep editor active; submissions are queued during compaction.
-				this.autoCompactionEscapeHandler = this.defaultEditor.onEscape;
-				this.defaultEditor.onEscape = () => {
-					this.session.abortCompaction();
-				};
 				const colorFn = isEmbeddedStatus(this.editor)
 					? (text: string) =>
 							(this.editor.borderColor ?? theme.getThinkingBorderColor(this.session.thinkingLevel || "off"))(
@@ -4732,10 +4823,6 @@ export class InteractiveMode {
 			case "compaction_end": {
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
-				}
-				if (this.autoCompactionEscapeHandler) {
-					this.defaultEditor.onEscape = this.autoCompactionEscapeHandler;
-					this.autoCompactionEscapeHandler = undefined;
 				}
 				this.clearStatusIndicator("compaction");
 				if (event.aborted) {
@@ -4897,12 +4984,14 @@ export class InteractiveMode {
 	 * before that user entry and put its prompt back in the editor.
 	 */
 	private async executeUndo(turnId?: string | number, rewindEntryId?: string): Promise<void> {
+		const session = this.session;
 		this.clearStatusIndicator();
 		try {
 			const leafId = rewindEntryId ? this.sessionManager.getLeafId() : undefined;
-			const result = await this.session.checkpointManager.undoToCheckpoint(turnId, leafId ?? undefined);
+			const result = await session.checkpointManager.undoToCheckpoint(turnId, leafId ?? undefined);
 			const changes = `+${result.revertDeleted} restored, -${result.revertAdded} removed`;
 			if (!rewindEntryId) {
+				if (this.session !== session) return;
 				this.showStyledStatus(
 					() =>
 						`${theme.fg("dim", "Undid changes to checkpoint (")}${theme.fg("toolDiffAdded", `+${result.revertDeleted} restored`)}, ${theme.fg("toolDiffRemoved", `-${result.revertAdded} removed`)}${theme.fg("dim", "). Use /revert to restore.")}`,
@@ -4910,7 +4999,8 @@ export class InteractiveMode {
 				return;
 			}
 			try {
-				const navigation = await this.session.navigateTree(rewindEntryId, { summarize: false });
+				const navigation = await session.navigateTree(rewindEntryId, { summarize: false });
+				if (this.session !== session) return;
 				if (navigation.cancelled) {
 					this.showWarning(
 						`Undid checkpoint (${changes}) but the conversation was not moved back. Use /revert to restore.`,
@@ -4919,6 +5009,7 @@ export class InteractiveMode {
 				}
 				this.applyTreeNavigation(navigation);
 			} catch (error: unknown) {
+				if (this.session !== session) return;
 				const message = error instanceof Error ? error.message : String(error);
 				this.showWarning(
 					`Undid checkpoint (${changes}) but rewinding the conversation failed: ${message}. Use /revert to restore.`,
@@ -5798,7 +5889,8 @@ export class InteractiveMode {
 				this.showError(`/btw failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		} finally {
-			this.clearBtwStatus(request);
+			if (this.btw === request && !request.overlay) this.cancelBtw();
+			else this.clearBtwStatus(request);
 		}
 	}
 
@@ -6032,14 +6124,15 @@ export class InteractiveMode {
 	 * Combines session queue and compaction queue.
 	 */
 	private getAllQueuedMessages(): { steering: string[]; followUp: string[]; context: string[] } {
+		const compactionQueue = this.compactionQueues.get(this.session) ?? [];
 		return {
 			steering: [
 				...this.session.getSteeringMessages(),
-				...this.compactionQueuedMessages.filter((msg) => msg.mode === "steer").map((msg) => msg.text),
+				...compactionQueue.filter((msg) => msg.mode === "steer").map((msg) => msg.text),
 			],
 			followUp: [
 				...this.session.getFollowUpMessages(),
-				...this.compactionQueuedMessages.filter((msg) => msg.mode === "followUp").map((msg) => msg.text),
+				...compactionQueue.filter((msg) => msg.mode === "followUp").map((msg) => msg.text),
 			],
 			context: [...this.session.getContextMessages()],
 		};
@@ -6051,13 +6144,10 @@ export class InteractiveMode {
 	 */
 	private clearAllQueues(): { steering: string[]; followUp: string[]; context: string[] } {
 		const { steering, followUp, context } = this.session.clearQueue();
-		const compactionSteering = this.compactionQueuedMessages
-			.filter((msg) => msg.mode === "steer")
-			.map((msg) => msg.text);
-		const compactionFollowUp = this.compactionQueuedMessages
-			.filter((msg) => msg.mode === "followUp")
-			.map((msg) => msg.text);
-		this.compactionQueuedMessages = [];
+		const compactionQueue = this.compactionQueues.get(this.session) ?? [];
+		const compactionSteering = compactionQueue.filter((msg) => msg.mode === "steer").map((msg) => msg.text);
+		const compactionFollowUp = compactionQueue.filter((msg) => msg.mode === "followUp").map((msg) => msg.text);
+		this.compactionQueues.delete(this.session);
 		return {
 			steering: [...steering, ...compactionSteering],
 			followUp: [...followUp, ...compactionFollowUp],
@@ -6118,36 +6208,41 @@ export class InteractiveMode {
 	}
 
 	private queueCompactionMessage(text: string, mode: "steer" | "followUp"): void {
-		this.compactionQueuedMessages.push({ text, mode });
+		const queue = this.compactionQueues.get(this.session) ?? [];
+		queue.push({ text, mode });
+		this.compactionQueues.set(this.session, queue);
 		this.editor.addToHistory?.(text);
 		this.editor.setText("");
 		this.updatePendingMessagesDisplay();
 		this.showStatus("Queued message for after compaction");
 	}
 
-	private isExtensionCommand(text: string): boolean {
+	private isExtensionCommand(text: string, session = this.session): boolean {
 		if (!text.startsWith("/")) return false;
 
-		const extensionRunner = this.session.extensionRunner;
+		const extensionRunner = session.extensionRunner;
 
 		const spaceIndex = text.indexOf(" ");
 		const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
 		return !!extensionRunner.getCommand(commandName);
 	}
 
-	private async flushCompactionQueue(options?: { willRetry?: boolean }): Promise<void> {
-		if (this.compactionQueuedMessages.length === 0) {
-			return;
-		}
+	private async flushCompactionQueue(options?: { willRetry?: boolean; session?: AgentSession }): Promise<void> {
+		const session = options?.session ?? this.session;
+		const queuedMessages = this.compactionQueues.get(session);
+		if (!queuedMessages?.length) return;
+		this.compactionQueues.delete(session);
 
-		const queuedMessages = [...this.compactionQueuedMessages];
-		this.compactionQueuedMessages = [];
-		this.updatePendingMessagesDisplay();
+		const updateDisplay = () => {
+			if (this.session === session) this.updatePendingMessagesDisplay();
+		};
+		updateDisplay();
 
 		const restoreQueue = (error: unknown) => {
-			this.session.clearQueue();
-			this.compactionQueuedMessages = queuedMessages;
-			this.updatePendingMessagesDisplay();
+			session.clearQueue();
+			this.compactionQueues.set(session, [...queuedMessages, ...(this.compactionQueues.get(session) ?? [])]);
+			if (this.session !== session) return;
+			updateDisplay();
 			this.showError(
 				`Failed to send queued message${queuedMessages.length > 1 ? "s" : ""}: ${
 					error instanceof Error ? error.message : String(error)
@@ -6159,24 +6254,26 @@ export class InteractiveMode {
 			if (options?.willRetry) {
 				// When retry is pending, queue messages for the retry turn
 				for (const message of queuedMessages) {
-					if (this.isExtensionCommand(message.text)) {
-						await this.session.prompt(message.text);
+					if (this.isExtensionCommand(message.text, session)) {
+						await session.prompt(message.text);
 					} else if (message.mode === "followUp") {
-						await this.session.followUp(message.text);
+						await session.followUp(message.text);
 					} else {
-						await this.session.steer(message.text);
+						await session.steer(message.text);
 					}
 				}
-				this.updatePendingMessagesDisplay();
+				updateDisplay();
 				return;
 			}
 
 			// Find first non-extension-command message to use as prompt
-			const firstPromptIndex = queuedMessages.findIndex((message) => !this.isExtensionCommand(message.text));
+			const firstPromptIndex = queuedMessages.findIndex(
+				(message) => !this.isExtensionCommand(message.text, session),
+			);
 			if (firstPromptIndex === -1) {
 				// All extension commands - execute them all
 				for (const message of queuedMessages) {
-					await this.session.prompt(message.text);
+					await session.prompt(message.text);
 				}
 				return;
 			}
@@ -6187,11 +6284,11 @@ export class InteractiveMode {
 			const rest = queuedMessages.slice(firstPromptIndex + 1);
 
 			for (const message of preCommands) {
-				await this.session.prompt(message.text);
+				await session.prompt(message.text);
 			}
 
 			// Start a prompt when idle, or queue it into a run still finishing compaction.
-			const promptPromise = this.session
+			const promptPromise = session
 				.prompt(firstPrompt.text, { streamingBehavior: firstPrompt.mode })
 				.catch((error) => {
 					restoreQueue(error);
@@ -6199,15 +6296,15 @@ export class InteractiveMode {
 
 			// Queue remaining messages
 			for (const message of rest) {
-				if (this.isExtensionCommand(message.text)) {
-					await this.session.prompt(message.text);
+				if (this.isExtensionCommand(message.text, session)) {
+					await session.prompt(message.text);
 				} else if (message.mode === "followUp") {
-					await this.session.followUp(message.text);
+					await session.followUp(message.text);
 				} else {
-					await this.session.steer(message.text);
+					await session.steer(message.text);
 				}
 			}
-			this.updatePendingMessagesDisplay();
+			updateDisplay();
 			void promptPromise;
 		} catch (error) {
 			restoreQueue(error);
@@ -6261,6 +6358,86 @@ export class InteractiveMode {
 		this.editorContainer.clear();
 		this.editorContainer.addChild(created.component);
 		this.ui.setFocus(created.focus);
+		this.ui.requestRender();
+	}
+
+	private async showSlashCommandPalette(): Promise<void> {
+		this.commandPalette?.controller.abort();
+		this.commandPalette?.overlay?.hide();
+		const request: NonNullable<InteractiveMode["commandPalette"]> = { controller: new AbortController() };
+		this.commandPalette = request;
+		const signal = request.controller.signal;
+		const provider = this.autocompleteProvider;
+		const session = this.session;
+		const commands = this.argumentCompletionCommands;
+		const isCurrent = () => !signal.aborted && this.session === session && this.autocompleteProvider === provider;
+		const getSuggestions = async (input: string) => {
+			try {
+				return await provider?.getSuggestions([input], 0, input.length, { signal });
+			} catch (error) {
+				if (isCurrent()) this.showError(error instanceof Error ? error.message : String(error));
+				return undefined;
+			}
+		};
+		const commandSuggestions = await getSuggestions("/");
+		if (!isCurrent()) return;
+		const argumentSuggestions = await Promise.all(commands.map((name) => getSuggestions(`/${name} `)));
+		if (!isCurrent()) return;
+
+		const selectorCommands = new Set([
+			"agents",
+			"settings",
+			"model",
+			"tree",
+			"scoped-models",
+			"fork",
+			"trust",
+			"login",
+			"resume",
+		]);
+		const items: PaletteItem[] = [];
+		for (const item of commandSuggestions?.items ?? []) {
+			items.push({
+				label: item.label,
+				description: item.description,
+				commandText: `/${item.value}`,
+				group: selectorCommands.has(item.value) ? "selector" : "command",
+			});
+		}
+		commands.forEach((name, index) => {
+			for (const item of argumentSuggestions[index]?.items ?? []) {
+				items.push({
+					label: item.label,
+					description: item.description ?? name,
+					commandText: `/${name} ${item.value}`,
+					group: "argument",
+				});
+			}
+		});
+		if (items.length === 0) {
+			this.commandPalette = undefined;
+			this.showStatus("No commands available");
+			return;
+		}
+
+		const palette = new SlashCommandPalette(items, getEditorTheme().selectList);
+		const close = () => {
+			request.overlay?.hide();
+			if (this.commandPalette === request) this.commandPalette = undefined;
+		};
+		palette.onSelect = (commandText) => {
+			close();
+			if (!isCurrent()) return;
+			this.defaultEditor.setText("");
+			// Free-form argument commands: leave the question/description for the user to type.
+			if (commandText === "/btw" || commandText === "/bug") {
+				this.defaultEditor.insertTextAtCursor(`${commandText} `);
+				return;
+			}
+			void this.defaultEditor.onSubmit?.(commandText);
+		};
+		palette.onCancel = close;
+		request.overlay = this.ui.showOverlay(palette, { anchor: "center", width: "70%", maxHeight: "70%", margin: 1 });
 		this.ui.requestRender();
 	}
 
@@ -6869,6 +7046,8 @@ export class InteractiveMode {
 	}
 
 	private showUserMessageSelector(): void {
+		const runtime = this.activeTabRuntime;
+		const session = this.session;
 		const userMessages = this.session.getUserMessagesForForking();
 
 		if (userMessages.length === 0) {
@@ -6883,17 +7062,20 @@ export class InteractiveMode {
 				userMessages.map((m) => ({ id: m.entryId, text: m.text })),
 				async (entryId) => {
 					done();
+					if (runtime.session !== session) return;
 					try {
-						const result = await this.activeTabRuntime.fork(entryId);
+						const result = await runtime.fork(entryId);
 						if (result.cancelled) {
 							this.ui.requestRender();
 							return;
 						}
+						if (this.activeTabRuntime !== runtime) return;
 
 						this.editor.setText(result.selectedText ?? "");
 						this.showStatus("Forked to new session");
 					} catch (error: unknown) {
-						this.showError(error instanceof Error ? error.message : String(error));
+						if (this.activeTabRuntime === runtime)
+							this.showError(error instanceof Error ? error.message : String(error));
 					}
 				},
 				() => {
@@ -6921,6 +7103,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 				return;
 			}
+			if ((this.tabManager?.getActiveTab()?.runtime ?? this.runtimeHost) !== runtime) return;
 
 			this.editor.setText("");
 			this.showStatus("Cloned to new session");
@@ -6930,8 +7113,9 @@ export class InteractiveMode {
 	}
 
 	private showTreeSelector(initialSelectedId?: string): void {
-		const tree = this.sessionManager.getTree();
-		const realLeafId = this.sessionManager.getLeafId();
+		const session = this.session;
+		const tree = session.sessionManager.getTree();
+		const realLeafId = session.sessionManager.getLeafId();
 		const initialFilterMode = this.settingsManager.getTreeFilterMode();
 
 		if (tree.length === 0) {
@@ -6945,8 +7129,9 @@ export class InteractiveMode {
 				realLeafId,
 				this.ui.terminal.rows,
 				async (entryId) => {
+					if (this.session !== session) return;
 					// Selecting the current leaf is a no-op (already there)
-					if (entryId === this.sessionManager.getLeafId()) {
+					if (entryId === session.sessionManager.getLeafId()) {
 						done();
 						this.showStatus("Already at this point");
 						return;
@@ -6967,6 +7152,7 @@ export class InteractiveMode {
 								"Summarize",
 								"Summarize with custom prompt",
 							]);
+							if (this.session !== session) return;
 
 							if (summaryChoice === undefined) {
 								// User pressed escape - re-show tree selector with same selection
@@ -6978,6 +7164,7 @@ export class InteractiveMode {
 
 							if (summaryChoice === "Summarize with custom prompt") {
 								customInstructions = await this.showExtensionEditor("Custom summarization instructions");
+								if (this.session !== session) return;
 								if (customInstructions === undefined) {
 									// User cancelled - loop back to summary selector
 									continue;
@@ -6989,14 +7176,17 @@ export class InteractiveMode {
 						}
 					}
 
+					if (this.session !== session) return;
+
 					// The user committed to navigating: stop the active response first.
-					if (this.session.isStreaming) {
+					if (session.isStreaming) {
 						this.restoreQueuedMessagesToEditor();
-						await this.session.abort();
+						await session.abort();
 					}
 
 					// Recheck after the dialogs and streaming abort, before replacing another operation's UI.
-					if (this.session.isCompacting) {
+					if (this.session !== session) return;
+					if (session.isCompacting) {
 						this.showError(
 							"Wait for the current compaction or tree navigation to finish before navigating the session tree.",
 						);
@@ -7005,12 +7195,8 @@ export class InteractiveMode {
 
 					// Set up escape handler and status indicator if summarizing
 					let showingSummaryIndicator = false;
-					const originalOnEscape = this.defaultEditor.onEscape;
 
 					if (wantsSummary) {
-						this.defaultEditor.onEscape = () => {
-							this.session.abortBranchSummary();
-						};
 						this.chatContainer.addChild(new Spacer(1));
 						this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui));
 						showingSummaryIndicator = true;
@@ -7018,11 +7204,12 @@ export class InteractiveMode {
 					}
 
 					try {
-						const result = await this.session.navigateTree(entryId, {
+						const result = await session.navigateTree(entryId, {
 							summarize: wantsSummary,
 							customInstructions,
 						});
 
+						if (this.session !== session) return;
 						if (result.aborted) {
 							// Summarization aborted - re-show tree selector with same selection
 							this.showStatus("Branch summarization cancelled");
@@ -7043,14 +7230,13 @@ export class InteractiveMode {
 							this.editor.setText(result.editorText);
 						}
 						this.showStatus("Navigated to selected point");
-						void this.flushCompactionQueue({ willRetry: false });
 					} catch (error) {
-						this.showError(error instanceof Error ? error.message : String(error));
+						if (this.session === session) this.showError(error instanceof Error ? error.message : String(error));
 					} finally {
-						if (showingSummaryIndicator) {
+						if (showingSummaryIndicator && this.session === session) {
 							this.clearStatusIndicator("branchSummary");
 						}
-						this.defaultEditor.onEscape = originalOnEscape;
+						void this.flushCompactionQueue({ willRetry: false, session });
 					}
 				},
 				() => {
@@ -7058,7 +7244,7 @@ export class InteractiveMode {
 					this.ui.requestRender();
 				},
 				(entryId, label) => {
-					this.sessionManager.appendLabelChange(entryId, label);
+					session.sessionManager.appendLabelChange(entryId, label);
 					this.ui.requestRender();
 				},
 				initialSelectedId,
@@ -7073,7 +7259,7 @@ export class InteractiveMode {
 					await copyToClipboard(text);
 					this.showStatus("Copied selected message to clipboard");
 				} catch (error) {
-					this.showError(error instanceof Error ? error.message : String(error));
+					if (this.session === session) this.showError(error instanceof Error ? error.message : String(error));
 				}
 			};
 			return { component: selector, focus: selector };
@@ -7081,22 +7267,20 @@ export class InteractiveMode {
 	}
 
 	private showSessionSelector(): void {
+		const runtime = this.activeTabRuntime;
+		const sessionManager = this.sessionManager;
 		this.showSelector((done) => {
 			const selector = new SessionSelectorComponent(
 				(onProgress, signal) =>
-					SessionManager.list(
-						this.sessionManager.getCwd(),
-						this.sessionManager.getSessionDir(),
-						onProgress,
-						signal,
-					),
+					SessionManager.list(sessionManager.getCwd(), sessionManager.getSessionDir(), onProgress, signal),
 				(onProgress, signal) =>
-					this.sessionManager.usesDefaultSessionDir()
+					sessionManager.usesDefaultSessionDir()
 						? SessionManager.listAll(onProgress, signal)
-						: SessionManager.listAll(this.sessionManager.getSessionDir(), onProgress, signal),
+						: SessionManager.listAll(sessionManager.getSessionDir(), onProgress, signal),
 				async (sessionPath) => {
 					done();
-					await this.handleResumeSession(sessionPath);
+					if (runtime.session.sessionManager === sessionManager)
+						await this.handleResumeSession(sessionPath, undefined, runtime);
 				},
 				() => {
 					done();
@@ -7117,7 +7301,7 @@ export class InteractiveMode {
 					keybindings: this.keybindings,
 				},
 
-				this.sessionManager.getSessionFile(),
+				sessionManager.getSessionFile(),
 			);
 			return { component: selector, focus: selector };
 		});
@@ -7126,34 +7310,41 @@ export class InteractiveMode {
 	private async handleResumeSession(
 		sessionPath: string,
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+		runtime = this.activeTabRuntime,
 	): Promise<{ cancelled: boolean }> {
-		this.clearStatusIndicator();
-		try {
-			const result = await this.activeTabRuntime.switchSession(sessionPath, {
-				withSession: options?.withSession,
-				projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
-			});
-			if (result.cancelled) {
+		const session = runtime.session;
+		if (this.activeTabRuntime === runtime) this.clearStatusIndicator();
+		const resume = async (cwdOverride?: string) => {
+			try {
+				const result = await runtime.switchSession(sessionPath, {
+					cwdOverride,
+					withSession: options?.withSession,
+					projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
+				});
+				if (!result.cancelled && this.activeTabRuntime === runtime) {
+					this.showStatus(cwdOverride ? `Resumed session in ${cwdOverride}` : "Resumed session");
+				}
 				return result;
+			} catch (error) {
+				if (!(error instanceof SessionAlreadyOpenError)) throw error;
+				if (this.activeTabRuntime === runtime) this.showError(error.message);
+				return { cancelled: true };
 			}
-			this.showStatus("Resumed session");
-			return result;
+		};
+		try {
+			return await resume();
 		} catch (error: unknown) {
 			if (error instanceof MissingSessionCwdError) {
-				switch (await this.promptForMissingSessionCwd(error)) {
-					case "continue": {
-						const result = await this.activeTabRuntime.switchSession(sessionPath, {
-							cwdOverride: error.issue.fallbackCwd,
-							withSession: options?.withSession,
-							projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
-						});
-						if (!result.cancelled) this.showStatus(`Resumed session in ${error.issue.fallbackCwd}`);
-						return result;
-					}
+				if (this.activeTabRuntime !== runtime || runtime.session !== session) return { cancelled: true };
+				const choice = await this.promptForMissingSessionCwd(error);
+				if (runtime.session !== session) return { cancelled: true };
+				switch (choice) {
+					case "continue":
+						return resume(error.issue.fallbackCwd);
 					case "fork":
-						return this.switchToForkedSession(sessionPath, error.issue.fallbackCwd, options);
+						return this.switchToForkedSession(sessionPath, error.issue.fallbackCwd, options, runtime);
 					case undefined:
-						this.showStatus("Resume cancelled");
+						if (this.activeTabRuntime === runtime) this.showStatus("Resume cancelled");
 						return { cancelled: true };
 				}
 			}
@@ -7166,10 +7357,11 @@ export class InteractiveMode {
 		sourcePath: string,
 		cwd: string,
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+		runtime = this.activeTabRuntime,
 	): Promise<{ cancelled: boolean }> {
-		const fork = SessionManager.forkFrom(sourcePath, cwd, this.sessionManager.getSessionDir());
+		const fork = SessionManager.forkFrom(sourcePath, cwd, runtime.session.sessionManager.getSessionDir());
 		const forkPath = fork.getSessionFile()!;
-		const result = await this.activeTabRuntime.switchSession(forkPath, {
+		const result = await runtime.switchSession(forkPath, {
 			withSession: options?.withSession,
 			projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 		});
@@ -7178,7 +7370,8 @@ export class InteractiveMode {
 			fs.rmSync(forkPath, { force: true });
 			return result;
 		}
-		this.showStatus(`Forked into new session ${fork.getSessionId()} in ${cwd}`);
+		if (this.activeTabRuntime === runtime)
+			this.showStatus(`Forked into new session ${fork.getSessionId()} in ${cwd}`);
 		return result;
 	}
 
@@ -7799,11 +7992,12 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private async handleReloadCommand(): Promise<void> {
-		if (this.session.isStreaming) {
+		const session = this.session;
+		if (session.isStreaming) {
 			this.showWarning("Wait for the current response to finish before reloading.");
 			return;
 		}
-		if (this.session.isCompacting) {
+		if (session.isCompacting) {
 			this.showWarning("Wait for compaction to finish before reloading.");
 			return;
 		}
@@ -7826,6 +8020,7 @@ export class InteractiveMode {
 		reloadBox.addChild(new DynamicBorder(borderColor));
 
 		const previousEditor = this.editor;
+		this.reloadBox = reloadBox;
 		this.editorContainer.clear();
 		this.editorContainer.addChild(reloadBox);
 		this.ui.setFocus(reloadBox);
@@ -7833,6 +8028,8 @@ export class InteractiveMode {
 		await new Promise((resolve) => process.nextTick(resolve));
 
 		const dismissReloadBox = (editor: Component) => {
+			if (this.reloadBox !== reloadBox || this.session !== session) return;
+			this.reloadBox = undefined;
 			this.editorContainer.clear();
 			this.editorContainer.addChild(editor);
 			this.ui.setFocus(editor);
@@ -7842,7 +8039,7 @@ export class InteractiveMode {
 		let chatRestoredBeforeSessionStart = false;
 		let reloadBoxDismissed = false;
 		const restoreChatBeforeSessionStart = () => {
-			if (chatRestoredBeforeSessionStart) {
+			if (chatRestoredBeforeSessionStart || this.session !== session) {
 				return;
 			}
 			this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
@@ -7855,7 +8052,8 @@ export class InteractiveMode {
 		};
 
 		try {
-			await this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart });
+			await session.reload({ beforeSessionStart: restoreChatBeforeSessionStart });
+			if (this.session !== session) return;
 			restoreChatBeforeSessionStart();
 			this.keybindings.reload();
 			const activeHeader = this.customHeader ?? this.builtInHeader;
@@ -7888,6 +8086,7 @@ export class InteractiveMode {
 			dismissReloadBox(this.editor as Component);
 			reloadBoxDismissed = true;
 		} catch (error) {
+			if (this.session !== session) return;
 			if (!reloadBoxDismissed) {
 				dismissReloadBox(previousEditor as Component);
 			}
@@ -7949,17 +8148,21 @@ export class InteractiveMode {
 			return;
 		}
 
+		const runtime = this.tabManager?.getActiveTab()?.runtime ?? this.runtimeHost;
+		const session = runtime?.session;
+		const isForeground = () => (this.tabManager?.getActiveTab()?.runtime ?? this.runtimeHost) === runtime;
 		const confirmed = await this.showExtensionConfirm("Import session", `Replace current session with ${inputPath}?`);
 		if (!confirmed) {
-			this.showStatus("Import cancelled");
+			if (isForeground()) this.showStatus("Import cancelled");
 			return;
 		}
+		if (runtime?.session !== session) return;
 
 		try {
-			this.clearStatusIndicator();
-			const runtime = this.tabManager?.getActiveTab()?.runtime ?? this.runtimeHost;
+			if (isForeground()) this.clearStatusIndicator();
 			if (!runtime) throw new Error("No active runtime");
 			const result = await runtime.importFromJsonl(inputPath);
+			if (!isForeground()) return;
 			if (result.cancelled) {
 				this.showStatus("Import cancelled");
 				return;
@@ -7967,24 +8170,33 @@ export class InteractiveMode {
 			this.showStatus(`Session imported from: ${inputPath}`);
 		} catch (error: unknown) {
 			if (error instanceof MissingSessionCwdError) {
-				switch (await this.promptForMissingSessionCwd(error)) {
+				if (!runtime || !isForeground() || runtime.session !== session) return;
+				const choice = await this.promptForMissingSessionCwd(error);
+				if (runtime.session !== session) return;
+				switch (choice) {
 					case "continue": {
-						const result = await this.activeTabRuntime.importFromJsonl(inputPath, error.issue.fallbackCwd);
-						this.showStatus(result.cancelled ? "Import cancelled" : `Session imported from: ${inputPath}`);
+						const result = await runtime.importFromJsonl(inputPath, error.issue.fallbackCwd);
+						if (isForeground())
+							this.showStatus(result.cancelled ? "Import cancelled" : `Session imported from: ${inputPath}`);
 						return;
 					}
 					case "fork": {
-						const result = await this.switchToForkedSession(inputPath, error.issue.fallbackCwd);
-						if (result.cancelled) this.showStatus("Import cancelled");
+						const result = await this.switchToForkedSession(
+							inputPath,
+							error.issue.fallbackCwd,
+							undefined,
+							runtime,
+						);
+						if (result.cancelled && isForeground()) this.showStatus("Import cancelled");
 						return;
 					}
 					case undefined:
-						this.showStatus("Import cancelled");
+						if (isForeground()) this.showStatus("Import cancelled");
 						return;
 				}
 			}
-			if (error instanceof SessionImportFileNotFoundError) {
-				this.showError(`Failed to import session: ${error.message}`);
+			if (error instanceof SessionImportFileNotFoundError || error instanceof SessionAlreadyOpenError) {
+				if (isForeground()) this.showError(`Failed to import session: ${error.message}`);
 				return;
 			}
 			await this.handleFatalRuntimeError("Failed to import session", error);
@@ -8220,6 +8432,7 @@ export class InteractiveMode {
 		const undo = this.getEditorKeyDisplay("tui.editor.undo");
 		const tab = this.getEditorKeyDisplay("tui.input.tab");
 		const cancelAutocomplete = this.getEditorKeyDisplay("tui.select.cancel");
+		const commandPalette = this.getAppKeyDisplay("app.commands.select");
 
 		// App keybindings
 		const interrupt = this.getAppKeyDisplay("app.interrupt");
@@ -8269,6 +8482,7 @@ export class InteractiveMode {
 |-----|--------|
 | \`${tab}\` | Path completion / accept autocomplete |
 | \`${cancelAutocomplete}\` | Cancel autocomplete |
+| \`${commandPalette}\` | Open command palette |
 | \`${interrupt}\` | Abort streaming or running bash command |
 | \`${clear}\` | Clear editor (first) / exit (second) |
 | \`${exit}\` | Exit (when editor is empty) |
@@ -8316,10 +8530,11 @@ export class InteractiveMode {
 	}
 
 	private async handleClearCommand(): Promise<void> {
+		const runtime = this.activeTabRuntime;
 		this.clearStatusIndicator();
 		try {
-			const result = await this.activeTabRuntime.newSession();
-			if (result.cancelled) {
+			const result = await runtime.newSession();
+			if (result.cancelled || this.activeTabRuntime !== runtime) {
 				return;
 			}
 			this.toolContract?.resetGroups();

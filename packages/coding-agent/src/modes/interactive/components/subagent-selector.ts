@@ -1,11 +1,11 @@
 // Navigation among live task children, with no editable fields or mutation controls.
 import { type Component, getKeybindings, truncateToWidth } from "@earendil-works/pi-tui";
-import type { ChildSummary } from "../../../core/durable/manager.ts";
+import type { SubagentViewSummary } from "../../../core/subagent-views.ts";
 import { theme } from "../theme/theme.ts";
 
 /** Lists eligible child handles; replacing the list removes expired handles immediately. */
 export class SubagentSelector implements Component {
-	private children: readonly ChildSummary[] = [];
+	private children: readonly SubagentViewSummary[] = [];
 	private selected = 0;
 	private readonly select: (id: string) => void;
 	private readonly back: () => void;
@@ -15,7 +15,7 @@ export class SubagentSelector implements Component {
 		this.back = back;
 		this.height = height;
 	}
-	setChildren(children: readonly ChildSummary[]): void {
+	setChildren(children: readonly SubagentViewSummary[]): void {
 		const selectedId = this.children[this.selected]?.id;
 		this.children = [...children].sort((a, b) => Number(b.state === "working") - Number(a.state === "working"));
 		const next = this.children.findIndex((child) => child.id === selectedId);
@@ -23,19 +23,15 @@ export class SubagentSelector implements Component {
 	}
 	invalidate(): void {}
 	render(width: number): string[] {
+		// Groups are numbered in first-seen order, so one invocation's slots stay together.
 		const groups = new Map<string, number>();
 		const rows = this.children.map((child, index) => {
-			if (!groups.has(child.groupId)) groups.set(child.groupId, groups.size + 1);
-			const detail =
-				child.outcome?.status === "failed"
-					? `: ${child.outcome.error}`
-					: child.outcome?.status === "aborted"
-						? ": stopped"
-						: "";
+			if (!groups.has(child.group)) groups.set(child.group, groups.size + 1);
+			const detail = child.detail ? `: ${child.detail}` : "";
 			return truncateToWidth(
 				theme.fg(
 					index === this.selected ? "accent" : "text",
-					`${index === this.selected ? ">" : " "} Group ${groups.get(child.groupId)}: ${child.name} (${child.state}${detail})`,
+					`${index === this.selected ? ">" : " "} Group ${groups.get(child.group)}: ${child.name} (${child.state}${detail})`,
 				),
 				width,
 			);

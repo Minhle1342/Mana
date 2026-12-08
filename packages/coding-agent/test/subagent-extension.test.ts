@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import subagentExtension from "../examples/extensions/subagent/index.ts";
 import { CONFIG_DIR_NAME } from "../src/config.ts";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "../src/core/extensions/index.ts";
+import type { SubagentViewMetadata, SubagentViewPublisher, SubagentViewUpdate } from "../src/core/subagent-views.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../src/core/tools/truncate.ts";
 import { createHarness, type Harness } from "./suite/harness.ts";
 
@@ -24,6 +25,7 @@ const fixtureScenario = {
 	recordArgv: (outputFile: string) => `record-argv:${outputFile}`,
 	recordInvocation: (outputFile: string) => `record-invocation:${outputFile}`,
 	toolWait: (releaseFile: string) => `tool-wait:${releaseFile}`,
+	streamTools: "stream-tools",
 } as const;
 
 type ChildStatus = "pending" | "running" | "completed" | "failed" | "aborted";
@@ -98,12 +100,28 @@ function finalAssistantText(result: AgentToolResult<unknown>, resultIndex = 0): 
 	return "";
 }
 
+type RecordedView = { metadata: SubagentViewMetadata; updates: SubagentViewUpdate[]; disposed: number };
+
+/** Publishers the extension registered for the current tool instance, in call order. */
+let views: RecordedView[] = [];
+
 function createTool(): ToolDefinition {
+	views = [];
 	let registered: ToolDefinition | undefined;
 	const api = {
 		on: vi.fn(),
 		registerTool(tool: ToolDefinition) {
 			registered = tool;
+		},
+		registerSubagentView(metadata: SubagentViewMetadata): SubagentViewPublisher {
+			const recorded: RecordedView = { metadata, updates: [], disposed: 0 };
+			views.push(recorded);
+			return {
+				update: (update) => recorded.updates.push(update),
+				dispose: () => {
+					recorded.disposed++;
+				},
+			};
 		},
 	} as unknown as ExtensionAPI;
 	subagentExtension(api);
@@ -293,14 +311,17 @@ describe("subagent example extension", () => {
 			expect(statuses.filter((status) => status === "pending")).toHaveLength(1);
 		});
 
-		it("treats signal termination as a failed child with a diagnostic", async () => {
-			const result = await executeSubagent(singleTask(fixtureScenario.signal));
+		it.skipIf(process.platform === "win32")(
+			"treats signal termination as a failed child with a diagnostic",
+			async () => {
+				const result = await executeSubagent(singleTask(fixtureScenario.signal));
 
-			const child = detailsOf(result).results[0];
-			expect(child.status).toBe("failed");
-			expect(child.terminationSignal).toBe("SIGTERM");
-			expect(resultText(result)).toContain("SIGTERM");
-		});
+				const child = detailsOf(result).results[0];
+				expect(child.status).toBe("failed");
+				expect(child.terminationSignal).toBe("SIGTERM");
+				expect(resultText(result)).toContain("SIGTERM");
+			},
+		);
 
 		it("preserves spawn errors for a nonexistent working directory", async () => {
 			const result = await executeSubagent(
@@ -454,40 +475,43 @@ describe("subagent example extension", () => {
 	});
 
 	describe("pi invocation", () => {
-		it("does not pass a Windows Bun virtual entry path to the child", async () => {
-			// Inside a Windows Bun-compiled binary, argv[1] is "B:/~BUN/root/pi.exe" and
-			// fs.existsSync() reports it as present. Recreate that relative path under the
-			// cwd so existsSync() also succeeds here.
-			const virtualScript = "B:/~BUN/root/pi.exe";
-			mkdirSync(join(tempDir, "B:", "~BUN", "root"), { recursive: true });
-			writeFileSync(join(tempDir, virtualScript), readFileSync(SUBAGENT_FIXTURE_PATH));
-			// The test runs under node, so the fallback spawns "pi" from PATH.
-			const binDir = join(tempDir, "bin");
-			mkdirSync(binDir);
-			writeFileSync(
-				join(binDir, "pi"),
-				`#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(SUBAGENT_FIXTURE_PATH)} "$@"\n`,
-				{ mode: 0o755 },
-			);
-			const argvFile = join(tempDir, "virtual-entry-argv.json");
-			const originalCwd = process.cwd();
-			const originalScript = process.argv[1];
-			const originalPath = process.env.PATH;
-			try {
-				process.chdir(tempDir);
-				process.argv[1] = virtualScript;
-				process.env.PATH = `${binDir}:${originalPath ?? ""}`;
-				await tool.execute("test", singleTask(fixtureScenario.recordArgv(argvFile)), undefined, undefined, ctx);
-			} finally {
-				process.chdir(originalCwd);
-				process.argv[1] = originalScript;
-				process.env.PATH = originalPath;
-			}
+		it.skipIf(process.platform === "win32")(
+			"does not pass a Windows Bun virtual entry path to the child",
+			async () => {
+				// Inside a Windows Bun-compiled binary, argv[1] is "B:/~BUN/root/pi.exe" and
+				// fs.existsSync() reports it as present. Recreate that relative path under the
+				// cwd so existsSync() also succeeds here.
+				const virtualScript = "B:/~BUN/root/pi.exe";
+				mkdirSync(join(tempDir, "B:", "~BUN", "root"), { recursive: true });
+				writeFileSync(join(tempDir, virtualScript), readFileSync(SUBAGENT_FIXTURE_PATH));
+				// The test runs under node, so the fallback spawns "pi" from PATH.
+				const binDir = join(tempDir, "bin");
+				mkdirSync(binDir);
+				writeFileSync(
+					join(binDir, "pi"),
+					`#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(SUBAGENT_FIXTURE_PATH)} "$@"\n`,
+					{ mode: 0o755 },
+				);
+				const argvFile = join(tempDir, "virtual-entry-argv.json");
+				const originalCwd = process.cwd();
+				const originalScript = process.argv[1];
+				const originalPath = process.env.PATH;
+				try {
+					process.chdir(tempDir);
+					process.argv[1] = virtualScript;
+					process.env.PATH = `${binDir}:${originalPath ?? ""}`;
+					await tool.execute("test", singleTask(fixtureScenario.recordArgv(argvFile)), undefined, undefined, ctx);
+				} finally {
+					process.chdir(originalCwd);
+					process.argv[1] = originalScript;
+					process.env.PATH = originalPath;
+				}
 
-			const childArgv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
-			expect(childArgv.slice(1)).not.toContain(virtualScript);
-			expect(childArgv[1]).toBe(SUBAGENT_FIXTURE_PATH);
-		});
+				const childArgv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+				expect(childArgv.slice(1)).not.toContain(virtualScript);
+				expect(childArgv[1]).toBe(SUBAGENT_FIXTURE_PATH);
+			},
+		);
 	});
 
 	describe("task cwd agent discovery", () => {
@@ -626,7 +650,7 @@ describe("subagent example extension", () => {
 			expect(fullText.split("\n").length).toBeGreaterThan(DEFAULT_MAX_LINES);
 		});
 
-		it("shows failure diagnostics in collapsed results", async () => {
+		it.skipIf(process.platform === "win32")("shows failure diagnostics in collapsed results", async () => {
 			const result = await executeSubagent({
 				chain: [{ agent: "worker", task: fixtureScenario.signal }],
 				agentScope: "project",
@@ -659,6 +683,92 @@ describe("subagent example extension", () => {
 
 		it("renders zero-exit model errors as failed chain steps", async () => {
 			expect(renderText(tool, await runFailedChain(fixtureScenario.modelError))).toContain("0/1 steps");
+		});
+	});
+
+	describe("published subagent views", () => {
+		it("publishes one slot per invocation and reconciles streamed text and tool progress", async () => {
+			const result = await executeSubagent(singleTask(fixtureScenario.streamTools));
+
+			expect(views).toHaveLength(1);
+			expect(views[0].metadata.key).toBe("test#0");
+			expect(views[0].metadata.group).toBe("test");
+			expect(views[0].metadata.name).toBe("worker");
+			expect(views[0].metadata.model).toBe("test/dispatch-alias");
+
+			const states = views[0].updates.map((update) => update.state);
+			expect(states[0]).toBe("working");
+			expect(states.at(-1)).toBe("answered");
+			// The fragmented wire line still streams, then the committed message replaces the live copy.
+			expect(views[0].updates.some((update) => update.live === "streamed ")).toBe(true);
+			expect(views[0].updates.map((update) => update.liveMessage?.content[1])).toContainEqual(
+				expect.objectContaining({ type: "toolCall", arguments: { path: "README.md" } }),
+			);
+			expect(
+				views[0].updates.some((update) =>
+					update.liveMessage?.content.some((part) => part.type === "text" && part.text === "streamed "),
+				),
+			).toBe(true);
+			expect(views[0].updates.at(-1)).toMatchObject({
+				live: undefined,
+				liveMessage: undefined,
+				messages: [{ role: "assistant", text: "streamed ", message: { stopReason: "toolUse" } }],
+			});
+			expect(views[0].updates.at(-1)?.tools).toMatchObject([
+				{
+					callId: "call-1",
+					name: "read",
+					status: "done",
+					output: "final output",
+					args: { path: "README.md" },
+					messageIndex: 0,
+					result: { content: [{ type: "text", text: "final output" }], isError: false },
+				},
+			]);
+			expect(detailsOf(result).results[0].status).toBe("completed");
+		});
+
+		it("keeps repeated agent names and eight parallel slots on distinct identities", async () => {
+			const execution = executeSubagent({
+				tasks: Array.from({ length: 8 }, () => ({ agent: "worker", task: "plain" })),
+				agentScope: "project",
+				confirmProjectAgents: false,
+			});
+			await execution;
+
+			expect(views).toHaveLength(8);
+			expect(new Set(views.map((view) => view.metadata.key)).size).toBe(8);
+			expect(views.map((view) => view.metadata.group)).toEqual(Array.from({ length: 8 }, () => "test"));
+			for (const view of views) expect(view.updates.at(-1)?.state).toBe("answered");
+		});
+
+		it("marks chain steps that never dispatch as skipped instead of pending", async () => {
+			await executeSubagent({
+				chain: [
+					{ agent: "worker", task: fixtureScenario.error },
+					{ agent: "worker", task: "never runs" },
+				],
+				agentScope: "project",
+				confirmProjectAgents: false,
+			});
+
+			expect(views).toHaveLength(2);
+			expect(views[0].updates.at(-1)?.state).toBe("failed");
+			expect(views[1].updates.at(-1)).toMatchObject({ state: "aborted", detail: "skipped" });
+		});
+
+		it("creates no view for a rejected mode, oversized group or refused trust", async () => {
+			await executeSubagent({});
+			await executeSubagent({
+				tasks: Array.from({ length: 9 }, () => ({ agent: "worker", task: "plain" })),
+				agentScope: "project",
+				confirmProjectAgents: false,
+			});
+			await executeSubagent(singleTask("plain", { confirmProjectAgents: true }), {
+				context: createInteractiveContext(ctx, async () => false),
+			});
+
+			expect(views).toEqual([]);
 		});
 	});
 });

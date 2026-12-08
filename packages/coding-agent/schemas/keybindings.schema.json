@@ -271,6 +271,10 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Open model selector"
     },
+    "app.commands.select": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Open command palette"
+    },
     "app.agents.select": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Inspect active task's subagents"
@@ -298,6 +302,10 @@
     "app.message.followUp": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Queue follow-up message"
+    },
+    "app.message.context": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Send as context to the running task"
     },
     "app.message.dequeue": {
       "$ref": "#/$defs/KeybindingValue",

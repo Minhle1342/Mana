@@ -99,7 +99,8 @@ test("wires multiple direct packages without registry fallbacks", (t) => {
 		consumerDirectory,
 		packageNames: ["@pi-package-test/target", "@pi-package-test/second"],
 	});
-	execFileSync("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: consumerDirectory, stdio: "pipe" });
+	const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+	execFileSync(npm, ["install", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: consumerDirectory, shell: true, stdio: "inherit" });
 
 	const manifest = JSON.parse(readFileSync(join(consumerDirectory, "package.json"), "utf8"));
 	assert.match(manifest.dependencies["@pi-package-test/target"], /^file:/);

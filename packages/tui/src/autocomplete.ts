@@ -320,14 +320,18 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		const atPrefix = this.extractAtPrefix(textBeforeCursor);
 		if (atPrefix) {
 			const { rawPrefix, isQuotedPrefix } = parsePathPrefix(atPrefix);
-			const suggestions = await this.getFuzzyFileSuggestions(rawPrefix, {
-				isQuotedPrefix,
-				signal: options.signal,
-			});
-			if (suggestions.length === 0) return null;
+			const isSkillQuery = rawPrefix.startsWith("skill:");
+			const skillItems = isQuotedPrefix
+				? []
+				: this.getSkillSuggestions(isSkillQuery ? rawPrefix.slice(6) : rawPrefix);
+			const fileSuggestions = isSkillQuery
+				? []
+				: await this.getFuzzyFileSuggestions(rawPrefix, { isQuotedPrefix, signal: options.signal });
+			const items = [...skillItems, ...fileSuggestions];
+			if (items.length === 0) return null;
 
 			return {
-				items: suggestions,
+				items,
 				prefix: atPrefix,
 			};
 		}
@@ -494,6 +498,20 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			cursorLine,
 			cursorCol: beforePrefix.length + cursorOffset,
 		};
+	}
+
+	private getSkillSuggestions(query: string): AutocompleteItem[] {
+		const skills = this.commands
+			.map((cmd) => ({
+				name: "name" in cmd ? cmd.name : cmd.value,
+				description: cmd.description ?? "",
+			}))
+			.filter((cmd) => cmd.name.startsWith("skill:"));
+		return fuzzyFilter(skills, query, (cmd) => `${cmd.name.slice(6)} ${cmd.name}`).map((cmd) => ({
+			value: `@${cmd.name}`,
+			label: `@${cmd.name}`,
+			description: cmd.description || undefined,
+		}));
 	}
 
 	// Extract @ prefix for fuzzy file suggestions

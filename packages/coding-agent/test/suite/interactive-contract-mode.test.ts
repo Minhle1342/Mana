@@ -195,7 +195,7 @@ describe("interactive contract mode", () => {
 		}
 	});
 
-	it("keeps the summary on tool-only assistant messages within a turn", async () => {
+	it("merges adjacent tool-only summaries and opens every merged call, including history replay", async () => {
 		const { harness, mode } = await setup();
 		const unsubscribe = harness.session.subscribe((event) => mode.handleEvent(event));
 		harness.setResponses([
@@ -210,12 +210,93 @@ describe("interactive contract mode", () => {
 			const assistants = mode.chatContainer.children.filter(
 				(child): child is AssistantMessageComponent => child instanceof AssistantMessageComponent,
 			);
-			// The second tool-only message carries the summary of the call that ran before it.
 			expect(assistants).toHaveLength(3);
-			expect(stripAnsi(assistants[1]!.render(120).join("\n"))).toContain("read a file");
-			expect(output(mode)).not.toContain("read 2 files");
+			expect(output(mode).match(/read 2 files/g)).toHaveLength(1);
+			expect(output(mode)).not.toContain("read a file");
+			expect(output(mode)).not.toContain("FILE_CONTENT");
+			clickLine(mode, "read 2 files");
+			for (const id of ["first", "second"]) {
+				expect(mode.toolContract!.get(id)!.render(120).join("\n")).toContain("FILE_CONTENT");
+			}
+			const expanded = output(mode);
+			expect(expanded.match(/Click again to contract!/g)).toHaveLength(1);
+			expect(expanded.indexOf("Click again to contract!")).toBeGreaterThan(expanded.lastIndexOf("FILE_CONTENT"));
+			mode.setToolsExpanded(true);
+			expect(output(mode)).not.toContain("Click again to contract!");
+			mode.setToolsExpanded(false);
+			expect(output(mode).indexOf("Click again to contract!")).toBeGreaterThan(
+				output(mode).lastIndexOf("FILE_CONTENT"),
+			);
+			clickLine(mode, "Click again to contract!");
 			expect(output(mode)).not.toContain("FILE_CONTENT");
 		}
+	});
+
+	it.each(["", " ", "Thinking..."])("groups calls according to the visible thinking label %j", async (label) => {
+		const { mode } = await setup();
+		Object.assign(mode, { hiddenThinkingLabel: label });
+		mode.renderSessionItems([
+			fauxAssistantMessage([fauxToolCall("edit", {}, { id: "first" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxThinking("planning"), fauxToolCall("bash", {}, { id: "second" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage([fauxText("DONE")]),
+		]);
+		const text = output(mode);
+		if (label.trim()) {
+			expect(text).toContain("Thinking...");
+			expect(text).not.toContain("edited a file, ran a command");
+		} else {
+			expect(text).toContain("edited a file, ran a command");
+		}
+	});
+
+	it("keeps an open group when later summaries merge into it", async () => {
+		const { mode } = await setup();
+		mode.renderSessionItems([
+			fauxAssistantMessage([fauxToolCall("read", {}, { id: "first" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("read", {}, { id: "second" })], { stopReason: "toolUse" }),
+		]);
+		clickLine(mode, "read a file");
+		mode.renderSessionItems([
+			fauxAssistantMessage([fauxToolCall("grep", {}, { id: "third" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxText("DONE")]),
+		]);
+		expect(output(mode).match(/Click again to contract!/g)).toHaveLength(1);
+		for (const id of ["first", "second"]) expect(mode.toolContract!.get(id)!.render(120).length).toBeGreaterThan(0);
+		expect(mode.toolContract!.get("third")!.render(120)).toEqual([]);
+		mode.setToolsExpanded(true);
+		mode.setToolsExpanded(false);
+		clickLine(mode, "Click again to contract!");
+		expect(output(mode)).toContain("read 2 files, used grep");
+		for (const id of ["first", "second", "third"]) expect(mode.toolContract!.get(id)!.render(120)).toEqual([]);
+	});
+
+	it.each(["length", "aborted", "error"] as const)("does not merge across a visible %s notice", async (stopReason) => {
+		const { mode } = await setup();
+		mode.renderSessionItems([
+			fauxAssistantMessage([fauxToolCall("read", {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage([], { stopReason }),
+			fauxAssistantMessage([fauxToolCall("read", {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxText("DONE")]),
+		]);
+		expect(output(mode).match(/read a file/g)).toHaveLength(2);
+		expect(output(mode)).not.toContain("read 2 files");
+	});
+
+	it("keeps summaries separate when assistant text is displayed between them", async () => {
+		const { mode } = await setup();
+		mode.renderSessionItems([
+			fauxAssistantMessage([fauxToolCall("edit", {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxText("Checking the change"), fauxToolCall("bash", {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxText("DONE")]),
+		]);
+		const text = output(mode);
+		expect(text).toContain("edited a file");
+		expect(text).toContain("ran a command");
+		expect(text).not.toContain("edited a file, ran a command");
+		expect(text.indexOf("edited a file")).toBeLessThan(text.indexOf("Checking the change"));
+		expect(text.indexOf("Checking the change")).toBeLessThan(text.indexOf("ran a command"));
 	});
 
 	it("rebuilds one summary per task from history", async () => {
@@ -258,9 +339,96 @@ describe("interactive contract mode", () => {
 		expect(text).not.toContain("ran a command");
 	});
 
+	it.each([1, 2])("shows live progress for %i bash calls before the completed summary", async (count) => {
+		const { mode } = await setup();
+		const calls = ["first", "second"].slice(0, count);
+		const running = ["", "Running a command...", "Running 2 commands..."];
+		for (const [index, toolCallId] of calls.entries()) {
+			await mode.handleEvent({ type: "tool_execution_start", toolCallId, toolName: "bash", args: {} });
+			expect(output(mode).trim()).toBe(running[index + 1]);
+		}
+		for (const [index, toolCallId] of calls.entries()) {
+			await mode.handleEvent({
+				type: "tool_execution_end",
+				toolCallId,
+				toolName: "bash",
+				result: { content: [{ type: "text", text: "COMMAND_OUTPUT" }], details: {} },
+				isError: false,
+			});
+			expect(output(mode).trim()).toBe(running[count - index - 1]);
+		}
+		await mode.handleEvent({ type: "message_start", message: fauxAssistantMessage(fauxThinking("planning")) });
+		const summary = count === 1 ? "ran a command" : "ran 2 commands";
+		expect(output(mode)).toContain(summary);
+		expect(output(mode)).not.toContain("Running");
+		expect(output(mode)).not.toContain("COMMAND_OUTPUT");
+		clickLine(mode, summary);
+		expect(output(mode).match(/COMMAND_OUTPUT/g)).toHaveLength(count);
+	});
+
+	it("keeps the live line passive while completed summaries still open tool cards", async () => {
+		const { mode } = await setup();
+		for (const [toolCallId, toolName] of [
+			["first", "read"],
+			["second", "grep"],
+		]) {
+			await mode.handleEvent({ type: "tool_execution_start", toolCallId, toolName, args: {} });
+		}
+		const read = mode.pendingTools.get("first")!;
+		const grep = mode.pendingTools.get("second")!;
+		expect(read.render(120)).toEqual([]);
+		clickLine(mode, "Reading a file, using grep...");
+		expect(read.render(120)).toEqual([]);
+		expect(grep.render(120)).toEqual([]);
+		expect(output(mode)).toContain("Reading a file, using grep...");
+		for (const [toolCallId, toolName] of [
+			["first", "read"],
+			["second", "grep"],
+		]) {
+			await mode.handleEvent({
+				type: "tool_execution_end",
+				toolCallId,
+				toolName,
+				result: { content: [], details: {} },
+				isError: false,
+			});
+		}
+		await mode.handleEvent({ type: "message_start", message: fauxAssistantMessage("DONE") });
+		clickLine(mode, "read a file, used grep");
+		expect(read.render(120).length).toBeGreaterThan(0);
+		expect(grep.render(120)).toEqual([]);
+	});
+
+	it("restores current live progress when contract mode is re-enabled", async () => {
+		const { mode } = await setup();
+		await mode.handleEvent({ type: "tool_execution_start", toolCallId: "first", toolName: "read", args: {} });
+		expect(output(mode)).toContain("Reading a file...");
+		mode.contractTools = false;
+		mode.toolContract?.setView(false, false);
+		expect(output(mode)).not.toContain("Reading a file...");
+		await mode.handleEvent({ type: "tool_execution_start", toolCallId: "second", toolName: "read", args: {} });
+		expect(output(mode)).not.toContain("Reading");
+		mode.contractTools = true;
+		mode.toolContract?.setView(true, false);
+		expect(output(mode)).toContain("Reading 2 files...");
+	});
+
+	it("clears live progress on agent end and session replay", async () => {
+		const { mode } = await setup();
+		await mode.handleEvent({ type: "tool_execution_start", toolCallId: "first", toolName: "grep", args: {} });
+		expect(output(mode)).toContain("Using grep...");
+		await mode.handleEvent({ type: "agent_end", messages: [], willRetry: false });
+		expect(output(mode)).not.toContain("Using grep...");
+		await mode.handleEvent({ type: "tool_execution_start", toolCallId: "second", toolName: "grep", args: {} });
+		expect(output(mode)).toContain("Using grep...");
+		mode.renderCurrentSessionState();
+		expect(output(mode)).not.toContain("Using grep...");
+	});
+
 	it("keeps the live component while changing visibility and routes its final result", async () => {
 		const { mode } = await setup();
 		await mode.handleEvent({ type: "tool_execution_start", toolCallId: "running", toolName: "read", args: {} });
+		expect(output(mode)).toContain("Reading a file...");
 		const original = mode.pendingTools.get("running");
 		await mode.handleEvent({
 			type: "tool_execution_update",
@@ -271,8 +439,19 @@ describe("interactive contract mode", () => {
 		});
 		mode.setToolsExpanded(true);
 		expect(output(mode)).toContain("PARTIAL");
+		expect(output(mode)).not.toContain("Reading a file...");
+		await mode.handleEvent({ type: "tool_execution_start", toolCallId: "second", toolName: "grep", args: {} });
+		await mode.handleEvent({
+			type: "tool_execution_end",
+			toolCallId: "second",
+			toolName: "grep",
+			result: { content: [], details: {} },
+			isError: false,
+		});
 		mode.setToolsExpanded(false);
 		expect(output(mode)).not.toContain("PARTIAL");
+		expect(output(mode)).toContain("Reading a file...");
+		expect(output(mode)).not.toContain("using grep");
 		expect(mode.pendingTools.get("running")).toBe(original);
 		await mode.handleEvent({
 			type: "tool_execution_end",
@@ -281,6 +460,7 @@ describe("interactive contract mode", () => {
 			result: { content: [{ type: "text", text: "FINAL" }], details: {} },
 			isError: false,
 		});
+		expect(output(mode)).not.toContain("Reading a file...");
 		mode.setToolsExpanded(true);
 		expect(output(mode)).toContain("FINAL");
 		expect(mode.pendingTools.size).toBe(0);

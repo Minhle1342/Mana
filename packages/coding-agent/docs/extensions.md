@@ -1965,6 +1965,43 @@ const current = pi.getThinkingLevel();  // "off" | "minimal" | "low" | "medium" 
 pi.setThinkingLevel("high");
 ```
 
+### pi.registerSubagentView(metadata)
+
+Publish one child in the shared `/agents` selector, status row and read-only screen, next to the children of the
+built-in Durable agents. The UI stays navigation-only: opening a child reads the snapshot you publish and never
+sends it input, starts work for it, or lets the user control it.
+
+```typescript
+async execute(toolCallId, params, signal, onUpdate, ctx) {
+	const view = pi.registerSubagentView({
+		key: `${toolCallId}#0`,   // stable per slot: repeated agent names stay distinct views
+		group: toolCallId,        // slots of one invocation list together
+		name: "reviewer",
+		cwd: ctx.cwd,
+		model: "anthropic/claude-sonnet-4-5",
+	});
+	view.update({ state: "working" });
+	view.update({ state: "working", live: "partial answer", tools: [{ callId, name: "read", status: "running" }] });
+	view.update({ state: "answered", messages: [{ role: "assistant", text: "final answer" }], live: undefined });
+}
+```
+
+States are `pending`, `working`, `answered`, `failed` and `aborted`. `pending` and `working` count as work in the
+status row; only `answered` counts as success, so a failed or aborted child never makes the row green.
+
+Lifetime and timing:
+
+- Runtime only. Calling it while the extension is still loading, after the runtime is invalidated, or outside an
+  active parent run throws.
+- The handle is task-scoped. Once the task's successful final answer settles, the session reloads or the session is
+  disposed, `update()` does nothing and `dispose()` is a no-op. A late subprocess callback therefore cannot
+  recreate a view.
+- Views follow the active task across branches: a view published on a branch you navigate away from is hidden and
+  comes back if you return to it. They are not persisted, so a reload or restart starts empty; historical tool cards
+  in the transcript are untouched.
+- Publishing never spawns a process and grants no control over one. To show a real child, keep running it yourself
+  and publish its progress.
+
 ### pi.events
 
 Shared event bus for communication between extensions:

@@ -42,6 +42,7 @@ export class AssistantMessageComponent extends Container {
 	private timestamp?: string;
 	private thinkingVisibilityOverrides = new Map<number, boolean>();
 	private toolSummary?: Component;
+	private visibleContent = false;
 	private markdownSlots: MarkdownSlot[] = [];
 	private zoneLines?: { source: readonly string[]; lines: string[] };
 
@@ -97,6 +98,11 @@ export class AssistantMessageComponent extends Container {
 		}
 	}
 
+	/** Whether this message displays content other than its tool summary. */
+	hasVisibleContent(): boolean {
+		return this.visibleContent;
+	}
+
 	setHiddenThinkingLabel(label: string): void {
 		this.hiddenThinkingLabel = label;
 		if (this.lastMessage) {
@@ -135,6 +141,7 @@ export class AssistantMessageComponent extends Container {
 
 		// Clear content container
 		this.contentContainer.clear();
+		this.visibleContent = false;
 		const previousSlots = this.markdownSlots;
 		this.markdownSlots = [];
 		const markdownBlock = (kind: MarkdownSlot["kind"], text: string, create: () => Markdown): Markdown => {
@@ -150,6 +157,7 @@ export class AssistantMessageComponent extends Container {
 		// by more visible content, while hidden thinking runs without a label contribute nothing.
 		let needsSpacer = true;
 		const addVisibleChild = (child: Component) => {
+			if (child !== this.toolSummary) this.visibleContent = true;
 			if (needsSpacer) {
 				this.contentContainer.addChild(new Spacer(1));
 				needsSpacer = false;
@@ -267,12 +275,14 @@ export class AssistantMessageComponent extends Container {
 		const hasToolCalls = message.content.some((c) => c.type === "toolCall");
 		this.hasToolCalls = hasToolCalls;
 		if (message.stopReason === "length") {
+			this.visibleContent = true;
 			this.contentContainer.addChild(new Spacer(1));
 			this.contentContainer.addChild(
 				new Text(theme.fg("error", "Response was truncated before completion."), this.outputPad, 0),
 			);
 		} else if (!hasToolCalls) {
 			if (message.stopReason === "aborted") {
+				this.visibleContent = true;
 				const abortMessage =
 					message.errorMessage && message.errorMessage !== "Request was aborted"
 						? message.errorMessage
@@ -280,6 +290,7 @@ export class AssistantMessageComponent extends Container {
 				this.contentContainer.addChild(new Spacer(1));
 				this.contentContainer.addChild(new Text(theme.fg("error", abortMessage), this.outputPad, 0));
 			} else if (message.stopReason === "error") {
+				this.visibleContent = true;
 				const errorMsg = message.errorMessage || "Unknown error";
 				this.contentContainer.addChild(new Spacer(1));
 				this.contentContainer.addChild(new Text(theme.fg("error", `Error: ${errorMsg}`), this.outputPad, 0));

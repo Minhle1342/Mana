@@ -9,9 +9,10 @@
  */
 import { existsSync } from "node:fs";
 import type { Model } from "@earendil-works/pi-ai";
+import { canonicalizePath, getPathComparisonKey } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
 import type { AgentSessionRuntime, CreateAgentSessionRuntimeFactory } from "./agent-session-runtime.ts";
-import { createAgentSessionRuntime } from "./agent-session-runtime.ts";
+import { createAgentSessionRuntime, SessionAlreadyOpenError } from "./agent-session-runtime.ts";
 import type { SessionStartEvent } from "./extensions/index.ts";
 import { SessionManager } from "./session-manager.ts";
 import type { TabLayout } from "./tab-state.ts";
@@ -38,6 +39,8 @@ export class SessionTabManager {
 	private readonly agentDir: string;
 	private readonly onRuntimeCreated?: (runtime: AgentSessionRuntime, tabId: string) => void;
 	private tabs = new Map<string, TabSlot>();
+	private readonly closingTabs = new Set<string>();
+	private readonly openingSessionFiles = new Set<string>();
 	private activeId: string | undefined;
 	private nextTabNum = 1;
 
@@ -86,6 +89,17 @@ export class SessionTabManager {
 
 	getTab(id: string): TabSlot | undefined {
 		return this.tabs.get(id);
+	}
+
+	reserveSessionFile(path: string, runtime?: AgentSessionRuntime): () => void {
+		const key = getPathComparisonKey(canonicalizePath(path));
+		const occupied = this.getAllTabs().some((tab) => {
+			const file = tab.session.sessionManager.getSessionFile();
+			return tab.runtime !== runtime && file !== undefined && getPathComparisonKey(canonicalizePath(file)) === key;
+		});
+		if (occupied || this.openingSessionFiles.has(key)) throw new SessionAlreadyOpenError(path);
+		this.openingSessionFiles.add(key);
+		return () => this.openingSessionFiles.delete(key);
 	}
 
 	renameTab(id: string, name: string, isCustom = true): boolean {
@@ -157,52 +171,63 @@ export class SessionTabManager {
 		const name = options.name ?? defaultName;
 		const isCustomNamed = options.name !== undefined && options.name !== defaultName;
 		// A restored tab resumes its session; a session file that vanished since the last run starts empty in its cwd.
-		const sessionManager =
-			options.sessionFile !== undefined && existsSync(options.sessionFile)
-				? SessionManager.open(options.sessionFile, undefined, options.cwd)
-				: SessionManager.create(options.cwd);
-		const runtime = await createAgentSessionRuntime(this.createRuntimeFactory, {
-			cwd: options.cwd,
-			agentDir: this.agentDir,
-			sessionManager,
-			sessionStartEvent: options.sessionStartEvent,
-		});
-		runtime.session.autoNameFirstTurn = true;
-		if (this.onRuntimeCreated) {
-			this.onRuntimeCreated(runtime, id);
+		const file = options.sessionFile;
+		const release = file !== undefined && existsSync(file) ? this.reserveSessionFile(file) : undefined;
+		try {
+			const sessionManager =
+				file !== undefined && release
+					? SessionManager.open(file, undefined, options.cwd)
+					: SessionManager.create(options.cwd);
+			const runtime = await createAgentSessionRuntime(this.createRuntimeFactory, {
+				cwd: options.cwd,
+				agentDir: this.agentDir,
+				sessionManager,
+				sessionStartEvent: options.sessionStartEvent,
+			});
+			runtime.session.autoNameFirstTurn = true;
+			if (this.onRuntimeCreated) {
+				this.onRuntimeCreated(runtime, id);
+			}
+			const slot: TabSlot = {
+				id,
+				name,
+				isCustomNamed,
+				runtime,
+				get cwd() {
+					return runtime.cwd;
+				},
+				get session() {
+					return runtime.session;
+				},
+			};
+			this.tabs.set(id, slot);
+			if (this.activeId === undefined) this.activeId = id;
+			return slot;
+		} finally {
+			release?.();
 		}
-		const slot: TabSlot = {
-			id,
-			name,
-			isCustomNamed,
-			runtime,
-			get cwd() {
-				return runtime.cwd;
-			},
-			get session() {
-				return runtime.session;
-			},
-		};
-		this.tabs.set(id, slot);
-		if (this.activeId === undefined) this.activeId = id;
-		return slot;
 	}
 
 	async switchTab(id: string): Promise<boolean> {
 		const slot = this.tabs.get(id);
-		if (!slot || id === this.activeId) return false;
+		if (!slot || this.closingTabs.has(id) || id === this.activeId) return false;
 		this.activeId = id;
 		return true;
 	}
 
 	async removeTab(id: string): Promise<boolean> {
 		const slot = this.tabs.get(id);
-		if (!slot) return false;
-		await slot.runtime.dispose();
+		if (!slot || this.closingTabs.has(id) || this.tabs.size - this.closingTabs.size <= 1) return false;
+		this.closingTabs.add(id);
+		try {
+			await slot.runtime.dispose();
+		} finally {
+			this.closingTabs.delete(id);
+		}
 		this.tabs.delete(id);
 		if (this.activeId === id) {
 			this.activeId = undefined;
-			const remaining = this.getAllTabs()[0];
+			const remaining = this.getAllTabs().find((tab) => !this.closingTabs.has(tab.id));
 			if (remaining) this.activeId = remaining.id;
 		}
 		return true;

@@ -142,6 +142,7 @@ import {
 } from "./settings-manager.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { BUILTIN_PATH_PREFIX, createSyntheticSourceInfo, isSyntheticPath, type SourceInfo } from "./source-info.ts";
+import { type ReadonlySubagentSource, SubagentViews } from "./subagent-views.ts";
 import {
 	buildSystemPrompt,
 	buildSystemPromptSections,
@@ -502,6 +503,8 @@ export class AgentSession {
 
 	// Extension system
 	private _extensionRunner!: ExtensionRunner;
+	// Child views published by extensions; one registry per session, so a reload starts a fresh task.
+	private readonly _subagentViews: SubagentViews;
 	private _turnIndex = 0;
 	private readonly _entryIdsByMessage = new WeakMap<object, string>();
 	private readonly _boundaryDispatchedMessages = new WeakSet<object>();
@@ -585,6 +588,10 @@ export class AgentSession {
 			this._cacheWarmer.onWarmed = (entry) => this._emit({ type: "entry_appended", entry });
 		}
 		this._extensionRunnerRef = config.extensionRunnerRef;
+		this._subagentViews = new SubagentViews({
+			leafId: () => this.sessionManager.getLeafId(),
+			onBranch: (entryId) => this.sessionManager.getBranch().some((entry) => entry.id === entryId),
+		});
 		this._initialActiveToolNames = config.initialActiveToolNames;
 		this._usesDefaultTools = config.usesDefaultTools ?? false;
 		this._defaultToolModifiers = config.defaultToolModifiers ?? [];
@@ -1576,12 +1583,19 @@ export class AgentSession {
 			this._cacheWarmer.onWarmed = undefined;
 			this._cacheWarmer.cancel();
 		}
+		// A disposed session must not let a late child process repopulate the selector.
+		this._subagentViews.expire();
 		cleanupSessionResources(this.sessionId);
 	}
 
 	// =========================================================================
 	// Read-only State Access
 	// =========================================================================
+
+	/** The extension engine's read-only child views, listed beside the Durable ones in the same selector. */
+	get subagentViews(): ReadonlySubagentSource {
+		return this._subagentViews.source;
+	}
 
 	/** Refresh the public finalized transcript from the canonical session projection. */
 	refreshContext(): void {
@@ -2079,7 +2093,11 @@ export class AgentSession {
 					await this.agent.continue();
 					continue;
 				}
-				if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary())) break;
+				if (this._agentRunAbortRequested) break;
+				if (!(await this._runBeforeSettleBoundary())) {
+					this._expireSubagentViewsOnTerminalAnswer();
+					break;
+				}
 				if (this._agentRunAbortRequested) break;
 				await this.agent.continue();
 			}
@@ -2221,6 +2239,17 @@ export class AgentSession {
 		} finally {
 			this._isBeforeSettle = false;
 		}
+	}
+
+	/**
+	 * The only path that ends the task's child views: nothing left to continue or queue, the last activity
+	 * completed, and its answer is not a tool call awaiting results. Aborts and unfinished runs keep theirs.
+	 */
+	private _expireSubagentViewsOnTerminalAnswer(): void {
+		if (this._lastActivityOutcome !== "completed") return;
+		const answer = this._findLastAssistantMessage();
+		if (!answer || answer.content.some((part) => part.type === "toolCall")) return;
+		this._subagentViews.expire();
 	}
 
 	private async _runInputHandlers(
@@ -2409,12 +2438,12 @@ export class AgentSession {
 	}
 
 	/**
-	 * Expand skill commands (/skill:name args) to their full content.
+	 * Expand skill commands (/skill:name or @skill:name args) to their full content.
 	 * Returns the expanded text, or the original text if not a skill command or skill not found.
 	 * Emits errors via extension runner if file read fails.
 	 */
 	private _expandSkillCommand(text: string): string {
-		if (!text.startsWith("/skill:")) return text;
+		if (!text.startsWith("/skill:") && !text.startsWith("@skill:")) return text;
 
 		const spaceIndex = text.indexOf(" ");
 		const skillName = spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex);
@@ -3728,6 +3757,12 @@ export class AgentSession {
 				},
 				getThinkingLevel: () => this.thinkingLevel,
 				setThinkingLevel: (level) => this.setThinkingLevel(level),
+				registerSubagentView: (extensionPath, metadata) => {
+					// Only an admitted parent run may publish: a stale callback would otherwise recreate a view.
+					if (!this._isAgentRunActive)
+						throw new Error("Subagent views can only be published while a run is active");
+					return this._subagentViews.publish(extensionPath, metadata);
+				},
 			},
 			{
 				getModel: () => this.model,
@@ -3966,6 +4001,8 @@ export class AgentSession {
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
+		// Reload replaces the runtime, so publishers captured by the old extensions must not survive it.
+		this._subagentViews.expire();
 		const getDefaultTools = () =>
 			this._usesDefaultTools
 				? applyToolModifiers(
@@ -4455,6 +4492,8 @@ export class AgentSession {
 
 			// The selected context is installed; session_tree handlers may now prompt or navigate again.
 			this._branchSummaryAbortController = undefined;
+			// Views pinned to the branch just left are hidden; observers refilter without moving a tab.
+			this._subagentViews.notify();
 			await this._extensionRunner.emit({
 				type: "session_tree",
 				newLeafId: this.sessionManager.getLeafId(),

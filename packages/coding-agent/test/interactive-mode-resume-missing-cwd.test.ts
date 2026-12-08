@@ -10,9 +10,9 @@ type SwitchSession = (sessionPath: string, options?: { cwdOverride?: string }) =
 
 type ResumeContext = {
 	clearStatusIndicator: () => void;
-	runtimeHost: { switchSession: SwitchSession };
-	sessionManager: SessionManager;
+	activeTabRuntime: { switchSession: SwitchSession; session: { sessionManager: SessionManager } };
 	showStatus: (message: string) => void;
+	showError: (message: string) => void;
 	showExtensionSelector: (title: string, options: string[]) => Promise<string | undefined>;
 	createProjectTrustContext: (cwd: string) => unknown;
 	handleFatalRuntimeError: (prefix: string, error: unknown) => Promise<never>;
@@ -68,9 +68,12 @@ describe("InteractiveMode /resume with a missing session cwd", () => {
 		const showStatus = vi.fn();
 		const context: ResumeContext = {
 			clearStatusIndicator: vi.fn(),
-			runtimeHost: { switchSession },
-			sessionManager: SessionManager.create(currentCwd, currentSessionDir),
+			activeTabRuntime: {
+				switchSession,
+				session: { sessionManager: SessionManager.create(currentCwd, currentSessionDir) },
+			},
 			showStatus,
+			showError: vi.fn(),
 			showExtensionSelector: vi.fn(
 				async (_title: string, labels: string[]) => labels[["continue", "fork", undefined].indexOf(options.choice)],
 			),
@@ -102,6 +105,28 @@ describe("InteractiveMode /resume with a missing session cwd", () => {
 		expect(JSON.parse(lines[1])).toMatchObject({ id: "m1" });
 		expect(readFileSync(sessionPath, "utf8")).toBe(original);
 		expect(showStatus).toHaveBeenCalledWith(`Forked into new session ${header.id} in ${currentCwd}`);
+	});
+
+	it("continues on the originating tab if the user switches tabs during the cwd prompt", async () => {
+		const { context, currentCwd, sessionPath, switchSession, showStatus } = setup({
+			choice: "continue",
+			switchCancelled: false,
+		});
+		const choice = Promise.withResolvers<string | undefined>();
+		const prompted = Promise.withResolvers<void>();
+		context.showExtensionSelector = (_title, labels) => {
+			prompted.resolve();
+			return choice.promise.then(() => labels[0]);
+		};
+		const pending = interactiveModePrototype.handleResumeSession.call(context, sessionPath);
+		await prompted.promise;
+		const otherSwitch = vi.fn<SwitchSession>();
+		context.activeTabRuntime = { ...context.activeTabRuntime, switchSession: otherSwitch };
+		choice.resolve(undefined);
+		expect(await pending).toEqual({ cancelled: false });
+		expect(switchSession).toHaveBeenLastCalledWith(sessionPath, expect.objectContaining({ cwdOverride: currentCwd }));
+		expect(otherSwitch).not.toHaveBeenCalled();
+		expect(showStatus).not.toHaveBeenCalled();
 	});
 
 	it("continues the original session in the current cwd without writing a file", async () => {

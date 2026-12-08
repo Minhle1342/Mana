@@ -146,6 +146,8 @@ export type {
 	// Commands
 	RegisteredCommand,
 	RegisteredTool,
+	// Subagent views
+	RegisterSubagentViewHandler,
 	ReplacedSessionContext,
 	ResolvedCommand,
 	// Events - Resources

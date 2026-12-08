@@ -33,8 +33,7 @@ const assistant = (text, options = {}) => ({
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const emitMessage = (message) => emit({ type: "message_end", message });
 
-if (task.startsWith("record-argv:")) {
-	fs.writeFileSync(task.slice("record-argv:".length), JSON.stringify(process.argv));
+if (task.startsWith("record-argv:")) {	fs.writeFileSync(task.slice("record-argv:".length), JSON.stringify(process.argv));
 	emitMessage(assistant("done"));
 } else if (task.startsWith("record-invocation:")) {
 	fs.writeFileSync(
@@ -42,9 +41,63 @@ if (task.startsWith("record-argv:")) {
 		JSON.stringify({ argv: process.argv, cwd: process.cwd() }),
 	);
 	emitMessage(assistant("done"));
+} else if (task === "plain") {
+	emitMessage(assistant("done"));
 } else if (task === "tool-then-final") {
 	emitMessage(assistant("working", { stopReason: "toolUse", toolCall: true }));
 	setTimeout(() => emitMessage(assistant("finished")), 150);
+} else if (task === "stream-tools") {
+	emit({
+		type: "message_start",
+		message: {
+			role: "assistant",
+			content: [],
+			api: "anthropic-messages",
+			provider: "fixture",
+			model: requestedModel,
+			usage: zeroUsage(),
+			stopReason: "stop",
+			timestamp: Date.now(),
+		},
+	});
+	const deltaLine = `${JSON.stringify({
+		type: "message_update",
+		usage: zeroUsage(),
+		assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "streamed " },
+	})}\n`;
+	// One wire line arrives in two writes, so the reader must reassemble it before parsing.
+	process.stdout.write(deltaLine.slice(0, 20));
+	setTimeout(() => {
+		process.stdout.write(deltaLine.slice(20));
+		for (const assistantMessageEvent of [
+			{ type: "toolcall_start", contentIndex: 1, id: "call-1", toolName: "read" },
+			{ type: "toolcall_delta", contentIndex: 1, delta: '{"path":"README.md' },
+		]) emit({ type: "message_update", usage: zeroUsage(), assistantMessageEvent });
+		emitMessage(assistant("streamed ", { stopReason: "toolUse", toolCall: true }));
+		emit({ type: "tool_execution_start", toolCallId: "call-1", toolName: "read", args: { path: "README.md" } });
+		emit({
+			type: "tool_execution_update",
+			toolCallId: "call-1",
+			toolName: "read",
+			args: {},
+			partialResult: { content: [{ type: "text", text: "partial output" }] },
+		});
+		emit({
+			type: "tool_execution_end",
+			toolCallId: "call-1",
+			toolName: "read",
+			result: { content: [{ type: "text", text: "final output" }] },
+			isError: false,
+		});
+		emitMessage({
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "read",
+			content: [{ type: "text", text: "final output" }],
+			isError: false,
+			timestamp: Date.now(),
+		});
+	}, 20);
 } else if (task.startsWith("tool-wait:")) {
 	const releaseFile = task.slice("tool-wait:".length);
 	emitMessage(assistant("working", { stopReason: "toolUse", toolCall: true }));

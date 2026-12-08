@@ -190,6 +190,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		setModel: () => Promise.reject(new Error("Extension runtime not initialized")),
 		getThinkingLevel: notInitialized,
 		setThinkingLevel: notInitialized,
+		registerSubagentView: notInitialized,
 		flagValues: new Map(),
 		pendingProviderRegistrations: [],
 		pendingNativeProviderRegistrations: [],
@@ -465,6 +466,11 @@ function createExtensionAPI(
 		setThinkingLevel(level) {
 			assertActive();
 			runtime.setThinkingLevel(level);
+		},
+
+		registerSubagentView(metadata) {
+			assertActive();
+			return runtime.registerSubagentView(extension.path, metadata);
 		},
 
 		registerProvider(providerOrName: Provider | string, config?: ProviderConfig) {

@@ -1,17 +1,20 @@
-// A parent-scoped navigation adapter; its host capability contains no child mutation methods.
-import type { ConversationView, Observation } from "@earendil-works/pi-durable";
+// A parent-scoped navigation adapter over read-only child sources; no source exposes child mutation.
 import type { Component } from "@earendil-works/pi-tui";
-import type { ChildSummary, DurableAgentManager } from "../../core/durable/manager.ts";
 import type { ExtensionUIContext } from "../../core/extensions/types.ts";
-import { SubagentConversation } from "./components/subagent-conversation.ts";
+import type {
+	ReadonlySubagentSource,
+	SubagentViewObservation,
+	SubagentViewSummary,
+} from "../../core/subagent-views.ts";
+import { SubagentConversation, type SubagentConversationContext } from "./components/subagent-conversation.ts";
 import { SubagentSelector } from "./components/subagent-selector.ts";
 
-type ReadonlyChildHost = Pick<DurableAgentManager, "list" | "subscribe" | "observe">;
-
 export type SubagentUiOptions = {
-	host: ReadonlyChildHost;
+	/** Every engine's views; each summary names the source that owns it. */
+	sources: readonly ReadonlySubagentSource[];
 	show: ExtensionUIContext["custom"];
-	onStatus: (children: readonly ChildSummary[]) => void;
+	renderContext: () => Omit<SubagentConversationContext, "tui" | "theme">;
+	onStatus: (children: readonly SubagentViewSummary[]) => void;
 	onError: (message: string) => void;
 };
 
@@ -23,26 +26,28 @@ export class SubagentUi {
 	private opening = false;
 	private revision = 0;
 	private viewRevision = 0;
-	private children: readonly ChildSummary[] = [];
+	private children: readonly SubagentViewSummary[] = [];
 	private selector?: SubagentSelector;
-	private observation?: Observation<ConversationView>;
+	private observation?: SubagentViewObservation;
 	private dismiss?: () => void;
 	private selectedId?: string;
 	private render?: () => void;
 
 	constructor(options: SubagentUiOptions) {
 		this.options = options;
-		this.unsubscribe = options.host.subscribe(() => {
-			void this.refresh();
-		});
+		const unsubscribes = options.sources.map((source) => source.subscribe(() => void this.refresh()));
+		this.unsubscribe = () => {
+			for (const stop of unsubscribes) stop();
+		};
 		void this.refresh();
 	}
 
 	private async refresh(): Promise<void> {
 		const revision = ++this.revision;
 		try {
-			const children = await this.options.host.list();
+			const lists = await Promise.all(this.options.sources.map((source) => source.list()));
 			if (this.disposed || revision !== this.revision) return;
+			const children = lists.flat();
 			this.children = children;
 			this.options.onStatus(children);
 			this.selector?.setChildren(children);
@@ -65,7 +70,7 @@ export class SubagentUi {
 			await this.refresh();
 			if (this.disposed || !this.children.length) return;
 			await this.options.show<void>(
-				(tui, _theme, _keys, done) => {
+				(tui, theme, _keys, done) => {
 					let component: Component;
 					const close = () => {
 						this.viewRevision++;
@@ -78,15 +83,21 @@ export class SubagentUi {
 					const select = async (id: string) => {
 						const child = this.children.find((candidate) => candidate.id === id);
 						if (!child || this.disposed) return;
+						const source = this.options.sources.find((candidate) => candidate.id === child.source);
+						if (!source) return;
 						const revision = ++this.viewRevision;
-						const screen = new SubagentConversation(child, close, () => tui.terminal.rows);
 						let received = false;
 						try {
-							const observation = await this.options.host.observe(id, {
-								advance: (call) => {
-									if (!this.disposed && revision === this.viewRevision && call.kind === "value") {
+							const screen = new SubagentConversation(child, close, () => tui.terminal.rows, {
+								...this.options.renderContext(),
+								tui,
+								theme,
+							});
+							const observation = await source.observe(id, {
+								advance: (snapshot) => {
+									if (!this.disposed && revision === this.viewRevision) {
 										received = true;
-										screen.setView(call.value);
+										screen.setView(snapshot);
 										tui.requestRender();
 									}
 								},

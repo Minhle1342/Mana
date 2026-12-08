@@ -48,6 +48,7 @@ const APP_KEYBINDINGS = {
 		description: "Cycle to previous model",
 	},
 	"app.model.select": { defaultKeys: "ctrl+l", description: "Open model selector" },
+	"app.commands.select": { defaultKeys: "f1", description: "Open command palette" },
 	"app.agents.select": { defaultKeys: "alt+a", description: "Inspect active task's subagents" },
 	"app.tools.expand": { defaultKeys: "ctrl+o", description: "Toggle tool output" },
 	"app.thinking.toggle": {

@@ -17,8 +17,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
+import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
 import {
 	CONFIG_DIR_NAME,
 	DEFAULT_MAX_BYTES,
@@ -28,6 +29,10 @@ import {
 	getAgentDir,
 	getMarkdownTheme,
 	type JsonAgentSessionEvent,
+	type SubagentViewMessage,
+	type SubagentViewPublisher,
+	type SubagentViewState,
+	type SubagentViewTool,
 	truncateHead,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
@@ -150,6 +155,30 @@ interface UsageStats {
 }
 
 type ChildStatus = "pending" | "running" | "completed" | "failed" | "aborted";
+
+/** The child status the extension already tracks, named in the shared view vocabulary. */
+function viewState(status: ChildStatus): SubagentViewState {
+	return status === "pending"
+		? "pending"
+		: status === "running"
+			? "working"
+			: status === "completed"
+				? "answered"
+				: status;
+}
+
+/** Wire text of a JSON-mode content payload; the subprocess stdout is a trust boundary. */
+function wireText(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.flatMap((part: unknown) => {
+			if (typeof part !== "object" || part === null) return [];
+			const { type, text } = part as { type?: unknown; text?: unknown };
+			return type === "text" && typeof text === "string" ? [text] : [];
+		})
+		.join("\n");
+}
 
 interface SingleResult {
 	agent: string;
@@ -368,8 +397,10 @@ async function runSingleAgent(
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
+	view: SubagentViewPublisher | undefined,
 ): Promise<SingleResult> {
 	if (signal?.aborted) {
+		view?.update({ state: "aborted", detail: "Subagent was aborted before starting" });
 		return createUnstartedResult(agentName, task, step, "aborted", "Subagent was aborted before starting");
 	}
 
@@ -377,13 +408,9 @@ async function runSingleAgent(
 	const agent = resolvedAgent.agent;
 	if (!agent) {
 		const available = resolvedAgent.available.map((candidate) => `"${candidate.name}"`).join(", ") || "none";
-		return createUnstartedResult(
-			agentName,
-			task,
-			step,
-			"failed",
-			`Unknown agent: "${agentName}". Available agents: ${available}.`,
-		);
+		const detail = `Unknown agent: "${agentName}". Available agents: ${available}.`;
+		view?.update({ state: "failed", detail });
+		return createUnstartedResult(agentName, task, step, "failed", detail);
 	}
 
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
@@ -417,6 +444,23 @@ async function runSingleAgent(
 		});
 	};
 
+	// View-only presentation of the same events the result accounting already consumes.
+	const viewMessages: SubagentViewMessage[] = [];
+	const viewTools: SubagentViewTool[] = [];
+	const viewToolMessageIndexes = new Map<string, number>();
+	const partialToolArgs = new Map<number, string>();
+	let viewLive = "";
+	let liveMessage: AssistantMessage | undefined;
+	const publish = () =>
+		view?.update({
+			state: viewState(currentResult.status),
+			detail: currentResult.errorMessage,
+			messages: viewMessages,
+			live: viewLive || undefined,
+			liveMessage,
+			tools: viewTools,
+		});
+
 	try {
 		if (agent.systemPrompt.trim()) {
 			const tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
@@ -428,11 +472,14 @@ async function runSingleAgent(
 		if (signal?.aborted) {
 			currentResult.status = "aborted";
 			currentResult.errorMessage = "Subagent was aborted before starting";
+			publish();
 			return currentResult;
 		}
 
 		args.push(`Task: ${task}`);
 		emitUpdate();
+		// Running is published only here, once the process is actually dispatched.
+		publish();
 		let wasAborted = false;
 		const outcome = await new Promise<ProcessOutcome>((resolve) => {
 			const invocation = getPiInvocation(args);
@@ -450,6 +497,109 @@ async function runSingleAgent(
 				} catch {
 					return;
 				}
+				if (event.type === "message_start") {
+					if (event.message.role === "assistant") {
+						viewLive = "";
+						liveMessage = Array.isArray(event.message.content) ? event.message : undefined;
+						partialToolArgs.clear();
+					}
+					publish();
+					return;
+				}
+				if (event.type === "message_update") {
+					const delta = event.assistantMessageEvent;
+					if (delta.type === "text_delta") viewLive += delta.delta;
+					if (delta.type === "done") liveMessage = delta.message;
+					else if (delta.type === "error") liveMessage = delta.error;
+					else if (
+						liveMessage &&
+						"contentIndex" in delta &&
+						Number.isInteger(delta.contentIndex) &&
+						delta.contentIndex >= 0 &&
+						delta.contentIndex <= liveMessage.content.length
+					) {
+						const content = [...liveMessage.content];
+						const previous = content[delta.contentIndex];
+						switch (delta.type) {
+							case "text_start":
+								content[delta.contentIndex] = { type: "text", text: "" };
+								break;
+							case "text_delta":
+								content[delta.contentIndex] = {
+									type: "text",
+									text: (previous?.type === "text" ? previous.text : "") + delta.delta,
+								};
+								break;
+							case "text_end":
+								content[delta.contentIndex] = { type: "text", text: delta.content };
+								break;
+							case "thinking_start":
+								content[delta.contentIndex] = { type: "thinking", thinking: "" };
+								break;
+							case "thinking_delta":
+								content[delta.contentIndex] = {
+									type: "thinking",
+									thinking: (previous?.type === "thinking" ? previous.thinking : "") + delta.delta,
+								};
+								break;
+							case "thinking_end":
+								content[delta.contentIndex] = { type: "thinking", thinking: delta.content };
+								break;
+							case "toolcall_start":
+								content[delta.contentIndex] = {
+									type: "toolCall",
+									id: delta.id,
+									name: delta.toolName,
+									arguments: {},
+								};
+								break;
+							case "toolcall_delta": {
+								if (previous?.type !== "toolCall") break;
+								const json = (partialToolArgs.get(delta.contentIndex) ?? "") + delta.delta;
+								partialToolArgs.set(delta.contentIndex, json);
+								content[delta.contentIndex] = { ...previous, arguments: parseStreamingJson(json) };
+								break;
+							}
+							case "toolcall_end":
+								content[delta.contentIndex] = delta.toolCall;
+								partialToolArgs.delete(delta.contentIndex);
+								break;
+						}
+						liveMessage = { ...liveMessage, content, usage: event.usage };
+					}
+					publish();
+					return;
+				}
+				if (event.type === "tool_execution_start") {
+					viewTools.push({
+						callId: event.toolCallId,
+						name: event.toolName,
+						status: "running",
+						args: event.args,
+						messageIndex: viewToolMessageIndexes.get(event.toolCallId),
+					});
+					publish();
+					return;
+				}
+				if (event.type === "tool_execution_update") {
+					const slot = viewTools.find((tool) => tool.callId === event.toolCallId);
+					if (slot && event.partialResult) {
+						slot.output = wireText(event.partialResult.content);
+						slot.result = { ...event.partialResult, isError: false };
+					}
+					publish();
+					return;
+				}
+				if (event.type === "tool_execution_end") {
+					const slot = viewTools.find((tool) => tool.callId === event.toolCallId);
+					if (slot) {
+						slot.status = event.isError ? "error" : "done";
+						slot.output = wireText(event.result?.content);
+						slot.result = { ...event.result, isError: event.isError, durationMs: event.durationMs };
+					}
+					publish();
+					return;
+				}
 				if (event.type !== "message_end") return;
 				const eventMessage = event.message;
 				if (
@@ -459,7 +609,7 @@ async function runSingleAgent(
 				) {
 					return;
 				}
-				const message = eventMessage as Message;
+				const message = eventMessage;
 				currentResult.messages.push(message);
 				if (message.role === "assistant") {
 					currentResult.usage.turns++;
@@ -472,8 +622,20 @@ async function runSingleAgent(
 					if (!currentResult.model) currentResult.model = message.model;
 					currentResult.stopReason = message.stopReason;
 					currentResult.errorMessage = message.errorMessage;
+					for (const part of message.content) {
+						if (part.type !== "toolCall") continue;
+						viewToolMessageIndexes.set(part.id, viewMessages.length);
+						const slot = viewTools.find((tool) => tool.callId === part.id);
+						if (slot) slot.messageIndex = viewMessages.length;
+					}
+				}
+				if (message.role !== "toolResult") {
+					viewLive = "";
+					liveMessage = undefined;
+					viewMessages.push({ role: message.role, text: wireText(message.content), message });
 				}
 				emitUpdate();
+				publish();
 			};
 
 			let proc: ReturnType<typeof spawn>;
@@ -557,6 +719,7 @@ async function runSingleAgent(
 		} else {
 			currentResult.status = "completed";
 		}
+		publish();
 		return currentResult;
 	} finally {
 		if (tmpPromptPath) {
@@ -624,7 +787,7 @@ export default function (pi: ExtensionAPI) {
 		].join(" "),
 		parameters: SubagentParams,
 
-		async execute(_toolCallId, params, signal, onUpdate, ctx) {
+		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			const agentScope: AgentScope = params.agentScope ?? "user";
 			const dispatchDefaults: DispatchDefaults = {
 				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
@@ -703,9 +866,21 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 
+			// Views are published only after admission: a rejected mode, group or trust check leaves no handle.
+			const publishView = (slot: string, name: string, cwd: string, model?: string) =>
+				pi.registerSubagentView({ key: `${toolCallId}#${slot}`, group: toolCallId, name, cwd, model });
+
 			if (params.chain && params.chain.length > 0) {
 				const results: SingleResult[] = [];
 				let previousOutput = "";
+				const chainViews = params.chain.map((step, index) =>
+					publishView(
+						`step-${index}`,
+						step.agent,
+						resolvedChain[index].cwd,
+						resolvedChain[index].agent?.model ?? dispatchDefaults.model,
+					),
+				);
 
 				for (let i = 0; i < params.chain.length; i++) {
 					const step = params.chain[i];
@@ -735,11 +910,15 @@ export default function (pi: ExtensionAPI) {
 						signal,
 						chainUpdate,
 						makeDetails("chain"),
+						chainViews[i],
 					);
 					results.push(result);
 
 					const isError = isFailedResult(result);
 					if (isError) {
+						// Steps after a failure never dispatch, so they must not stay pending forever.
+						for (const skipped of chainViews.slice(i + 1))
+							skipped.update({ state: "aborted", detail: "skipped" });
 						const errorMsg = getResultOutput(result);
 						return {
 							content: [
@@ -778,6 +957,16 @@ export default function (pi: ExtensionAPI) {
 
 				// Track all results for streaming updates
 				const allResults: SingleResult[] = new Array(params.tasks.length);
+
+				// Admission is complete, so every declared slot gets a stable view keyed by its position.
+				const parallelViews = params.tasks.map((task, index) =>
+					publishView(
+						`task-${index}`,
+						task.agent,
+						resolvedTasks[index].cwd,
+						resolvedTasks[index].agent?.model ?? dispatchDefaults.model,
+					),
+				);
 
 				// Initialize placeholder results
 				for (let i = 0; i < params.tasks.length; i++) {
@@ -826,6 +1015,7 @@ export default function (pi: ExtensionAPI) {
 							}
 						},
 						makeDetails("parallel"),
+						parallelViews[index],
 					);
 					allResults[index] = result;
 					emitParallelUpdate();
@@ -853,6 +1043,12 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (params.agent && params.task && resolvedSingle) {
+				const singleView = publishView(
+					"0",
+					params.agent,
+					resolvedSingle.cwd,
+					resolvedSingle.agent?.model ?? dispatchDefaults.model,
+				);
 				const result = await runSingleAgent(
 					dispatchDefaults,
 					resolvedSingle,
@@ -862,6 +1058,7 @@ export default function (pi: ExtensionAPI) {
 					signal,
 					onUpdate,
 					makeDetails("single"),
+					singleView,
 				);
 				const isError = isFailedResult(result);
 				if (isError) {

@@ -270,6 +270,9 @@ describe("InteractiveMode /btw", () => {
 		await vi.waitFor(() => expect(context2.session.askBtw).toHaveBeenCalled());
 		await Promise.resolve();
 		expect(context2.overlays).toHaveLength(0);
+		context2.session.sessionManager.getLeafId = () => "moved-leaf";
+		await context2.defaultEditor.onSubmit?.("/btw new branch");
+		expect(context2.session.askBtw).toHaveBeenCalledTimes(2);
 
 		const context3 = createContext();
 		prototype.setupEditorSubmitHandler.call(context3);

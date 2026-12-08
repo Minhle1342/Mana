@@ -82,6 +82,7 @@ import type {
 import type { Settings } from "../settings-manager.ts";
 import type { SlashCommandInfo } from "../slash-commands.ts";
 import type { SourceInfo } from "../source-info.ts";
+import type { SubagentViewMetadata, SubagentViewPublisher } from "../subagent-views.ts";
 import type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";
 import type { BashOperations } from "../tools/bash.ts";
 import type { EditToolDetails } from "../tools/edit.ts";
@@ -1848,6 +1849,16 @@ export interface ExtensionAPI {
 	 */
 	setThinkingLevel(level: ThinkingLevel): void;
 
+	/**
+	 * Publish one child in the shared `/agents` selector and its read-only screen, next to Durable children.
+	 *
+	 * Runtime only: throws while the extension is still loading, after the runtime is invalidated, and outside an
+	 * active parent run. The handle stays valid for the current task; once the task's final answer settles, the
+	 * session reloads or the session is disposed, `update()` does nothing and `dispose()` is a no-op. Publishing
+	 * never starts a child process and never grants any control over one.
+	 */
+	registerSubagentView(metadata: SubagentViewMetadata): SubagentViewPublisher;
+
 	// =========================================================================
 	// Provider Registration
 	// =========================================================================
@@ -2161,6 +2172,12 @@ export type SendUserMessageHandler = (
 
 export type AppendEntryHandler = <T = unknown>(customType: string, data?: T) => void;
 
+/** Publishes one child view under the calling extension's identity. */
+export type RegisterSubagentViewHandler = (
+	extensionPath: string,
+	metadata: SubagentViewMetadata,
+) => SubagentViewPublisher;
+
 export type SetSessionNameHandler = (name: string) => void;
 
 export type GetSessionNameHandler = () => string | undefined;
@@ -2256,6 +2273,7 @@ export interface ExtensionActions {
 	setModel: SetModelHandler;
 	getThinkingLevel: GetThinkingLevelHandler;
 	setThinkingLevel: SetThinkingLevelHandler;
+	registerSubagentView: RegisterSubagentViewHandler;
 }
 
 /**

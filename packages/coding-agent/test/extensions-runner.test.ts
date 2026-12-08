@@ -96,6 +96,7 @@ describe("ExtensionRunner", () => {
 		setModel: async () => false,
 		getThinkingLevel: () => "off",
 		setThinkingLevel: () => {},
+		registerSubagentView: () => ({ update: () => {}, dispose: () => {} }),
 	};
 
 	const extensionContextActions: ExtensionContextActions = {

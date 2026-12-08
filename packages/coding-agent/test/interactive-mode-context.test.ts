@@ -99,14 +99,15 @@ describe("InteractiveMode.handleContextMessage", () => {
 	});
 
 	test("returns the session's context notes from the real clearAllQueues", () => {
-		const clearAllQueues = Reflect.get(InteractiveMode.prototype, "clearAllQueues") as (this: {
-			session: { clearQueue: () => { steering: string[]; followUp: string[]; context: string[] } };
-			compactionQueuedMessages: Array<{ text: string; mode: "steer" | "followUp" }>;
-		}) => { steering: string[]; followUp: string[]; context: string[] };
-
+		const session = { clearQueue: () => ({ steering: ["steer"], followUp: ["follow"], context: ["note"] }) };
 		const host = {
-			session: { clearQueue: () => ({ steering: ["steer"], followUp: ["follow"], context: ["note"] }) },
-			compactionQueuedMessages: [{ text: "after compaction", mode: "followUp" as const }],
+			session,
+			compactionQueues: new WeakMap([[session, [{ text: "after compaction", mode: "followUp" }]]]),
+		};
+		const clearAllQueues = Reflect.get(InteractiveMode.prototype, "clearAllQueues") as (this: typeof host) => {
+			steering: string[];
+			followUp: string[];
+			context: string[];
 		};
 
 		expect(clearAllQueues.call(host)).toEqual({
@@ -114,7 +115,7 @@ describe("InteractiveMode.handleContextMessage", () => {
 			followUp: ["follow", "after compaction"],
 			context: ["note"],
 		});
-		expect(host.compactionQueuedMessages).toEqual([]);
+		expect(host.compactionQueues.has(session)).toBe(false);
 	});
 
 	test("shows context notes in the queue panel and restores them to the editor", () => {
@@ -122,7 +123,7 @@ describe("InteractiveMode.handleContextMessage", () => {
 		const panelHost = {
 			pendingMessagesContainer,
 			pendingBashComponents: [],
-			compactionQueuedMessages: [],
+			compactionQueues: new WeakMap(),
 			session: { getSteeringMessages: () => [], getFollowUpMessages: () => [], getContextMessages: () => ["note"] },
 			getAppKeyDisplay: () => "alt+q",
 		};

@@ -106,6 +106,13 @@ describe("AssistantMessageComponent", () => {
 		const summaryLine = lines.findIndex((line) => line.includes("read a file"));
 		expect(summaryLine).toBeGreaterThanOrEqual(0);
 		expect(lines.filter((line) => line.includes("read a file"))).toHaveLength(1);
+		expect(component.hasVisibleContent()).toBe(false);
+	});
+
+	test.each(["length", "aborted", "error"] as const)("treats a %s notice as visible content", (stopReason) => {
+		initTheme("dark");
+		const component = new AssistantMessageComponent(createAssistantMessage([], { stopReason }));
+		expect(component.hasVisibleContent()).toBe(true);
 	});
 
 	test("adds OSC 133 zone markers to assistant messages without tool calls", () => {

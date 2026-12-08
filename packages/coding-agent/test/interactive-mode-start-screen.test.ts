@@ -1,8 +1,7 @@
-import type { TaskId } from "@earendil-works/pi-durable";
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { Container, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChildSummary } from "../src/core/durable/manager.ts";
+import type { SubagentViewState, SubagentViewSummary } from "../src/core/subagent-views.ts";
 import { manaLogoLines } from "../src/modes/interactive/components/pi-logo.ts";
 import { StartScreen } from "../src/modes/interactive/components/start-screen.ts";
 import { StartupBackdrop } from "../src/modes/interactive/components/startup-backdrop.ts";
@@ -34,20 +33,8 @@ function stripSgr(line: string): string {
 }
 
 /** A child summary fixture; the status row only reads `state`. */
-function childSummary(id: string, state: ChildSummary["state"]): ChildSummary {
-	return {
-		id,
-		name: id,
-		groupId: "group",
-		conversationId: 1 as ChildSummary["conversationId"],
-		reporterId: 2 as TaskId,
-		reporters: [],
-		requestId: "request",
-		cwd: "workspace",
-		followsCwd: true,
-		archived: false,
-		state,
-	};
+function childSummary(id: string, state: SubagentViewState): SubagentViewSummary {
+	return { id, source: "durable", group: "group", name: id, cwd: "workspace", state };
 }
 
 /**

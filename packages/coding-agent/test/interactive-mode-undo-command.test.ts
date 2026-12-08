@@ -82,6 +82,27 @@ function createInstance(
 }
 
 describe("InteractiveMode /undo and /revert commands", () => {
+	it.each(["/undo", "/revert"])("keeps %s navigation with the tab whose files changed", async (command) => {
+		const pending = Promise.withResolvers<void>();
+		const fakes = createInstance({
+			branch: [userEntry("u1", "one")],
+			leafId: "leaf-1",
+			getRevertLeafId: vi.fn(() => "leaf-1"),
+			undoToCheckpoint: vi.fn(async () => {
+				await pending.promise;
+				return { revertAdded: 5, revertDeleted: 2 };
+			}),
+			revertUndo: vi.fn(() => pending.promise),
+		});
+		const operation = fakes.instance.defaultEditor.onSubmit(command);
+		const otherNavigate = vi.fn();
+		fakes.instance.runtimeHost = { session: { navigateTree: otherNavigate } };
+		pending.resolve();
+		await operation;
+		expect(fakes.navigateTree).toHaveBeenCalledWith(command === "/undo" ? "u1" : "leaf-1", { summarize: false });
+		expect(otherNavigate).not.toHaveBeenCalled();
+		expect(fakes.renderInitialMessages).not.toHaveBeenCalled();
+	});
 	it("registers /undo and /revert in BUILTIN_SLASH_COMMANDS", () => {
 		const undoCmd = BUILTIN_SLASH_COMMANDS.find((cmd) => cmd.name === "undo");
 		expect(undoCmd).toBeDefined();
