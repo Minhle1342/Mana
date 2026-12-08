@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.6.1] - 2026-12-08
+
+### Changed
+
+- Google OAuth client credentials are read from environment variables.
+
+### Fixed
+
+- Preserved Codex WebSocket continuations when the maximum output token count changes.
+- Preserved URL-safe base64 Gemini thought signatures when replaying tool calls ([#12689](https://github.com/earendil-works/pi/pull/12689)).
+- Recovered from incomplete Google SSE streams, retried transient quota and high-demand errors, and recognized the upstream SSE failure reported by OpenAI-compatible gateways ([#12688](https://github.com/earendil-works/pi/pull/12688)).
+- Stopped treating error codes that merely contain `request_too_large` as context overflow ([#12438](https://github.com/earendil-works/pi/pull/12438)).
+- Closed idle connections when stopping the OAuth callback server ([#12744](https://github.com/earendil-works/pi/pull/12744)).
+- Reported unsupported custom fetch functions in the Bedrock adapter instead of ignoring them ([#12822](https://github.com/earendil-works/pi/pull/12822)).
+
 ## [1.6.0] - 2026-11-20
 
 ### Added

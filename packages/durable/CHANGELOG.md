@@ -1,11 +1,17 @@
 # Changelog
 
-## [Unreleased]
+## [1.6.1] - 2026-12-08
+
+### Added
+
+- Added orchestration for running groups of task-scoped subagents in parallel and joining their results.
 
 ### Fixed
 
 - Fixed `NodeExecutionEnv` on Windows not finding Git for Windows installed outside Program Files and running commands through the WSL launcher `System32\bash.exe` instead. It now asks the `git.exe` on `PATH` for its installation (`git var GIT_SHELL_PATH`, Git 2.47+) and uses its Git Bash before other `bash.exe` on `PATH` ([#12408](https://github.com/earendil-works/pi/issues/12408))
 - Fixed `codemode` silently returning results based on truncated text from schema-less tools. The model now sees a warning without changing the script's return value ([#12594](https://github.com/earendil-works/pi/issues/12594))
+- Distinguished aborted subagents from failed ones and preserved child results while joining a group.
+
 ## [1.6.0] - 2026-11-20
 
 ### Breaking Changes

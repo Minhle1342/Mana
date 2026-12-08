@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [1.6.1] - 2026-12-08
 
 ### Fixed
 
 - Fixed requests to servers that echo request IDs as strings (`"1"` for `1`) timing out instead of matching the response ([#12205](https://github.com/earendil-works/pi/issues/12205))
+- Closed spare browser connections when the OAuth loopback server stops ([#12744](https://github.com/earendil-works/pi/pull/12744)).
+
 ## [1.6.0] - 2026-11-20
 
 ### Added

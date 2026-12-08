@@ -1,12 +1,24 @@
 # Changelog
 
-## [Unreleased]
+## [1.6.1] - 2026-12-08
+
+### New Features
+
+- **Workspace tabs and start screen.** Open concurrent sessions, restore the tab bar across restarts, and switch workspaces with `/cd`. See [tab keybindings](https://github.com/Minhle1342/Mana/blob/v1.6.1/packages/coding-agent/docs/keybindings.md#tabs).
+- **Subagent transcripts.** Open live and completed child conversations, with running tool summaries and extension-provided subagent views. See [Subagents](https://github.com/Minhle1342/Mana/blob/v1.6.1/packages/coding-agent/docs/agents.md).
+- **Side questions and conversation checkpoints.** Use `/btw` to ask a side question during a run. Use `/undo`, `/revert`, or the message action to restore a workspace checkpoint and its conversation.
 
 ### Added
 
 - Added the built-in `web_fetch` tool: it fetches one absolute http(s) URL, converts HTML to readable text, and returns the final URL and content type. The downloaded body is capped at 2MB and the text is truncated like `read` (2000 lines or 50KB). Disable it with `-builtin:web-fetch`
 - Added a hint at the bottom of a running bash tool command naming `app.bash.background` (`alt+g` by default), which backgrounds it and keeps writing output to a temp file
 - Added a `"context"` delivery mode for prompts typed while the agent is streaming: `alt+n` (or RPC `streamingBehavior: "context"`, or `sendUserMessage(..., { deliverAs: "context" })`) adds a note to the current run wrapped in `<user_context>`, so the model treats it as additional context and keeps working on the original request. `steer` and `followUp` are unchanged
+- Added the built-in `web_search` tool.
+- Added a searchable slash-command palette, editor text selection and copy, and redo.
+
+### Changed
+
+- Accepted Shift+Backspace and Shift+Delete in text inputs and decoded shifted CSI-u characters in Input and `/tree` search ([#12728](https://github.com/earendil-works/pi/pull/12728), [#12740](https://github.com/earendil-works/pi/pull/12740)).
 
 ### Fixed
 
@@ -26,6 +38,13 @@
 - Fixed print, JSON, and RPC modes not reporting an invalid `models.json`, so a typo such as `"contextWindow": "32000"` showed up only as `Model "..." not found` or `No API key found`. `createAgentSessionServices()` now returns the error as a warning in `diagnostics`, so every mode and SDK runtimes report it; interactive mode shows it as a warning instead of an error ([#12522](https://github.com/earendil-works/pi/issues/12522), [#12523](https://github.com/earendil-works/pi/pull/12523) by [@acmerfight](https://github.com/acmerfight))
 - Fixed a console Ctrl+Break on Windows ending pi without restoring the terminal, which left the shell in the alternate screen with mouse reports typed into the prompt. A child process in the same console can send Ctrl+Break too. pi now shuts down normally on it ([#12133](https://github.com/earendil-works/pi/issues/12133))
 - Fixed WSL detection in terminals that start the shell without the WSL environment variables (for example from a systemd user service): the Windows keybinding defaults (`alt+v` image paste, `ctrl+q` follow-up) and the footer's branch polling for repos under `/mnt/<drive>` now apply there too, because all WSL checks share one detection that falls back to `/proc/version`.
+- Refreshed llama.cpp models configured only through `LLAMA_BASE_URL` and used `context_length` for unloaded models ([#12903](https://github.com/earendil-works/pi/pull/12903), [#12736](https://github.com/earendil-works/pi/pull/12736)).
+- Made `auth print --model` resolve keys from environment variables and `models.json` ([#12783](https://github.com/earendil-works/pi/pull/12783)).
+- Stopped project `autoload:false` overrides from reinstalling or checking updates for matching global packages ([#12817](https://github.com/earendil-works/pi/pull/12817)).
+- Preserved Codex WebSocket continuation across output-limit changes and Gemini tool-call signatures across replays.
+- Closed idle browser connections when sign-in callback servers stop ([#12744](https://github.com/earendil-works/pi/pull/12744)).
+- Stopped treating a leading hyphen in an `@` file query as an option ([#12720](https://github.com/earendil-works/pi/pull/12720)).
+- Fixed prefilled input cursor placement and undo, Markdown quote styling across bullets, and color detection under GNU screen.
 
 ## [1.6.0] - 2026-11-20
 

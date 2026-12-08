@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [1.6.1] - 2026-12-08
+
+### Added
+
+- Added prompt-editor text selection with Shift or a mouse drag, copy with Alt+C, and redo with Ctrl+Shift+Z.
 
 ### Changed
 
@@ -15,6 +19,12 @@
 - Fixed `SettingsList` hint hardcoding Enter and Esc instead of naming the configured `tui.select.confirm` and `tui.select.cancel` keys
 - Fixed Kitty images disappearing in Konsole in both regular and fullscreen mode: `allocateImageId()` now returns IDs that fit a signed 32-bit integer, which Konsole requires ([#12548](https://github.com/earendil-works/pi/issues/12548))
 - Fixed regular mode clearing the screen and scrollback whenever an appended Kitty image reached past the bottom of the screen ([#12548](https://github.com/earendil-works/pi/issues/12548))
+- Kept prefilled input cursors at the end and made `Input.setValue()` undoable ([#12677](https://github.com/earendil-works/pi/pull/12677)).
+- Decoded shifted and CSI-u printable keys in Input ([#12728](https://github.com/earendil-works/pi/pull/12728)).
+- Preserved the quote color after Markdown list bullets ([#12697](https://github.com/earendil-works/pi/pull/12697)).
+- Used 256 colors under GNU screen despite inherited true-color settings.
+- Stopped treating a leading hyphen in an `@` file query as an fd option ([#12720](https://github.com/earendil-works/pi/pull/12720)).
+
 ## [1.6.0] - 2026-11-20
 
 ### Breaking Changes
