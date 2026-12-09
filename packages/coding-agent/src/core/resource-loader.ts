@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@earendil-works/pi-tui";
 import chalk from "chalk";
-import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
+import { APP_NAME, CONFIG_DIR_NAME, getBundledPromptsDir } from "../config.ts";
 import { loadThemeFromPath, type Theme } from "../modes/interactive/theme/theme.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 
@@ -909,14 +909,15 @@ export class DefaultResourceLoader implements ResourceLoader {
 	}
 
 	private updatePromptsFromPaths(promptPaths: string[], metadataByPath?: Map<string, PathMetadata>): void {
+		const paths = this.noPromptTemplates ? promptPaths : [...promptPaths, getBundledPromptsDir()];
 		let promptsResult: { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] };
-		if (this.noPromptTemplates && promptPaths.length === 0) {
+		if (this.noPromptTemplates && paths.length === 0) {
 			promptsResult = { prompts: [], diagnostics: [] };
 		} else {
 			const loaded = loadPromptTemplates({
 				cwd: this.cwd,
 				agentDir: this.agentDir,
-				promptPaths,
+				promptPaths: paths,
 				includeDefaults: false,
 			});
 			const deduped = this.dedupePrompts(loaded.templates);

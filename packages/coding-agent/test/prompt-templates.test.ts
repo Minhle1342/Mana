@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterAll, describe, expect, test } from "vitest";
-import { getAgentDir } from "../src/config.ts";
+import { getAgentDir, getBundledPromptsDir } from "../src/config.ts";
 import {
 	expandPromptTemplate,
 	loadPromptTemplates,
@@ -698,5 +698,24 @@ describe("loadPromptTemplates - diagnostics", () => {
 		} finally {
 			rmSync(testDir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("bundled /init template", () => {
+	test("loads from the bundled prompts directory and expands without arguments", () => {
+		const { templates, diagnostics } = loadPromptTemplates({
+			cwd: process.cwd(),
+			agentDir: getAgentDir(),
+			promptPaths: [getBundledPromptsDir()],
+			includeDefaults: false,
+		});
+
+		const init = templates.find((template) => template.name === "init");
+		expect(init).toBeDefined();
+		expect(init!.description).toBe("Initialize this repository for Pi");
+		expect(init!.content).toContain("tools.read");
+		expect(init!.content).toContain("tools.bash");
+		expect(diagnostics).toEqual([]);
+		expect(expandPromptTemplate("/init", templates)).toBe(init!.content);
 	});
 });

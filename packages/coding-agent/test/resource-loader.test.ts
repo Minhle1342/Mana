@@ -242,6 +242,29 @@ Prompt content.`,
 			expect(prompts.some((p) => p.name === "test-prompt")).toBe(true);
 		});
 
+		it("should prefer a user init template over the bundled one", async () => {
+			const promptsDir = join(agentDir, "prompts");
+			mkdirSync(promptsDir, { recursive: true });
+			writeFileSync(
+				join(promptsDir, "init.md"),
+				"---\ndescription: Custom init\n---\nCustom init content.",
+			);
+
+			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			await loader.reload();
+
+			const inits = loader.getPrompts().prompts.filter((prompt) => prompt.name === "init");
+			expect(inits).toHaveLength(1);
+			expect(inits[0].content).toBe("Custom init content.");
+		});
+
+		it("should exclude the bundled init template when prompt templates are disabled", async () => {
+			const loader = new DefaultResourceLoader({ cwd, agentDir, noPromptTemplates: true });
+			await loader.reload();
+
+			expect(loader.getPrompts().prompts.some((prompt) => prompt.name === "init")).toBe(false);
+		});
+
 		// Regression test for #9354.
 		it("should report invalid prompt frontmatter while loading valid siblings", async () => {
 			const promptsDir = join(agentDir, "prompts");
@@ -254,7 +277,7 @@ Prompt content.`,
 			await loader.reload();
 
 			const { prompts, diagnostics } = loader.getPrompts();
-			expect(prompts.map((prompt) => prompt.name)).toEqual(["valid"]);
+			expect(prompts.map((prompt) => prompt.name)).toEqual(["valid", "init"]);
 			expect(diagnostics).toEqual([
 				expect.objectContaining({
 					type: "warning",
