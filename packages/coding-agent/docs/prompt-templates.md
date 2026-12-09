@@ -57,3 +57,7 @@ Place the template in your user or project prompt directory. Conventional prompt
 Settings and packages can select nested Markdown files; a package manifest can narrow discovery with explicit paths and globs. See [Settings](settings.md#resources) and [Pi Packages](packages.md) for these options.
 
 Project templates become commands in the editor after trust is granted. Review their content before trusting an unfamiliar project. See [Security](security.md#understand-project-trust).
+
+## Bundled template
+
+Pi ships an `/init` prompt template that inspects the repository and generates a project instruction file for future coding sessions. It loads last, so a user, project, extension, or `promptPaths` template named `init` takes precedence. `--no-prompt-templates` (`-np`) disables it along with other prompt templates.

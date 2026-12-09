@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added a built-in `/init` prompt template that inspects the repository and generates project instructions for future coding agents; it batches reads through codemode when that tool is active.
+
 ## [1.6.1] - 2026-12-08
 
 ### New Features

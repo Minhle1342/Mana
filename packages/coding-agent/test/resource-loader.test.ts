@@ -245,10 +245,7 @@ Prompt content.`,
 		it("should prefer a user init template over the bundled one", async () => {
 			const promptsDir = join(agentDir, "prompts");
 			mkdirSync(promptsDir, { recursive: true });
-			writeFileSync(
-				join(promptsDir, "init.md"),
-				"---\ndescription: Custom init\n---\nCustom init content.",
-			);
+			writeFileSync(join(promptsDir, "init.md"), "---\ndescription: Custom init\n---\nCustom init content.");
 
 			const loader = new DefaultResourceLoader({ cwd, agentDir });
 			await loader.reload();
