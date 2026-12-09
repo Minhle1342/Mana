@@ -505,6 +505,21 @@ export function getBundledInteractiveAssetPath(name: string): string {
 	return join(getInteractiveAssetsDir(), name);
 }
 
+/**
+ * Get path to the bundled prompts directory.
+ * - For Bun binary: prompts/ next to executable
+ * - For Node.js (dist/): dist/prompts/
+ * - For source (src/): src/prompts/
+ */
+export function getBundledPromptsDir(): string {
+	if (isBunBinary) {
+		return join(getPackageDir(), "prompts");
+	}
+	const packageDir = getPackageDir();
+	const srcOrDist = existsSync(join(packageDir, "src")) ? "src" : "dist";
+	return join(packageDir, srcOrDist, "prompts");
+}
+
 let quickJSWasmPath: string | undefined;
 
 /** Called by the Bun entry with the path of the QuickJS wasm file embedded in the compiled executable. */
