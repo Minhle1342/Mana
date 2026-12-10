@@ -716,6 +716,9 @@ describe("bundled /init template", () => {
 		expect(init!.content).toContain("tools.read");
 		expect(init!.content).toContain("tools.bash");
 		expect(diagnostics).toEqual([]);
-		expect(expandPromptTemplate("/init", templates)).toBe(init!.content);
+		expect(expandPromptTemplate("/init", templates)).not.toContain("$ARGUMENTS");
+		expect(expandPromptTemplate("/init only cover the build system", templates)).toContain(
+			"User-provided instructions: only cover the build system",
+		);
 	});
 });

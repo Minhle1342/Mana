@@ -34,7 +34,7 @@ The runtime may provide the following information:
 - Project root: {{PROJECT_ROOT}}
 - Current working directory: {{WORKING_DIRECTORY}}
 - Output instruction file: {{OUTPUT_FILE}}
-- User-provided instructions: {{USER_ARGUMENTS}}
+- User-provided instructions: $ARGUMENTS
 - Available tools: The tools currently exposed by the runtime.
 
 Default values:
