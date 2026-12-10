@@ -1,0 +1,14 @@
+{
+	"name": "personal-tools",
+	"private": true,
+	"type": "module",
+	"keywords": ["pi-package"],
+	"pi": {
+		"extensions": [
+			"./extensions/grill-question.ts",
+			"./extensions/win-image-preview/index.ts"
+		],
+		"prompts": ["./prompts/*.md"],
+		"skills": ["./skills"]
+	}
+}

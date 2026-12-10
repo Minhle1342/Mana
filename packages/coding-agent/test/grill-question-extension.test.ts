@@ -1,11 +1,11 @@
 /**
- * Tests for the project .pi/extensions/grill-question.ts extension. Importing the
+ * Tests for the personal-tools package grill-question extension. Importing the
  * extension here is also what brings it under the root TypeScript check.
  */
 
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
-import grillQuestion from "../../../.pi/extensions/grill-question.ts";
+import grillQuestion from "../../../.pi/packages/personal-tools/extensions/grill-question.ts";
 import type {
 	ExtensionAPI,
 	ExtensionToolContext,
