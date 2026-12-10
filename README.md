@@ -5,55 +5,49 @@
 </p>
 <p align="center">
   <a href="https://discord.com/invite/3cU7Bz4UPx"><img alt="Discord" src="https://img.shields.io/badge/discord-community-5865F2?style=flat-square&logo=discord&logoColor=white" /></a>
-  <a href="https://www.npmjs.com/package/@earendil-works/pi-coding-agent"><img alt="npm" src="https://img.shields.io/npm/v/@earendil-works/pi-coding-agent?style=flat-square" /></a>
+  <a href="https://www.npmjs.com/package/@minhle1342/mana"><img alt="Mana on npm" src="https://img.shields.io/npm/v/@minhle1342/mana?style=flat-square" /></a>
 </p>
 
 > New issues and PRs from new contributors are auto-closed by default. Maintainers review auto-closed issues daily. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-# Pi
+# Mana
 
-Pi is a minimal, extensible agent harness that you can make your own.
+Mana is a terminal coding agent based on [Pi](https://github.com/earendil-works/pi). It supports interactive sessions, scripting, RPC, and extensions.
 
-Adapt Pi to your workflows, not the other way around. Customize Pi with [extensions](packages/coding-agent/docs/extensions.md), [skills](packages/coding-agent/docs/skills.md), [prompt templates](packages/coding-agent/docs/prompt-templates.md), and [themes](packages/coding-agent/docs/themes.md). Bundle them as [Pi packages](packages/coding-agent/docs/packages.md) and share via npm or git.
+Customize Mana with [extensions](packages/coding-agent/docs/extensions.md), [skills](packages/coding-agent/docs/skills.md), [prompt templates](packages/coding-agent/docs/prompt-templates.md), and [themes](packages/coding-agent/docs/themes.md). Bundle them as [Pi packages](packages/coding-agent/docs/packages.md) and share via npm or git.
 
-Pi ships with powerful defaults and keeps optional machinery opt-in: [sub-agents](packages/coding-agent/docs/agents.md) ship built in but stay off until you enable the `agents` tool, and there is no plan mode. Ask Pi to build what you want, or install a package that does it your way.
+Enable the `agents` tool to use built-in [subagents](packages/coding-agent/docs/agents.md).
 
-Use Pi [interactively](packages/coding-agent/docs/usage.md), automate it in [print or JSON mode](packages/coding-agent/docs/cli.md), control it over [RPC](packages/coding-agent/docs/rpc.md), or build apps with the [Pi TypeScript SDK](packages/coding-agent/docs/sdk.md). See [OpenClaw](https://github.com/OpenClaw/OpenClaw) for a real-world integration.
+Use Mana [interactively](packages/coding-agent/docs/usage.md), in [print or JSON mode](packages/coding-agent/docs/cli.md), over [RPC](packages/coding-agent/docs/rpc.md), or from TypeScript through the [SDK](packages/coding-agent/docs/sdk.md).
 
 ## Getting started
 
-Install the command-line interface:
+Mana requires Node.js 22.19.0 or newer. Install or update it with npm:
 
 ```bash
-curl -fsSL https://pi.dev/install.sh | sh
+npm install -g --ignore-scripts @minhle1342/mana
 ```
 
-On Windows:
-
-```shell
-powershell -c "irm https://pi.dev/install.ps1 | iex"
-```
-
-The installer pins all dependencies and updates Pi with `pi update`. Alternatively, install directly with npm, which does not pin transitive dependencies:
+Check your installation and start Mana in your project directory:
 
 ```bash
-npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+mana --version
+mana
 ```
 
-Pi requires Node.js 22.19 or newer. The macOS, Linux, and Windows installers can install it if needed. Pi does not require dependency lifecycle scripts for a normal npm installation.
+Run `/login` inside Mana to connect a provider, then give it a task. In Windows PowerShell, use `npm.cmd` and `mana.cmd` if script execution is restricted.
 
-Start Pi in the directory where you want it to work:
+See the [CLI guide](packages/coding-agent/docs/cli.md) for command-line options and the [usage guide](packages/coding-agent/docs/usage.md) for interactive commands.
 
-```bash
-cd /path/to/project
-pi
-```
+## What's new in 1.6.1
 
-For a built-in AI provider, run `/login` inside Pi to connect a subscription or API key. Then give Pi a task.
+- Run concurrent sessions in [workspace tabs](packages/coding-agent/docs/keybindings.md#tabs), restore the tab bar across restarts, and switch workspaces with `/cd`.
+- Open live and completed [subagent transcripts](packages/coding-agent/docs/agents.md) and see summaries of running tools.
+- Ask a side question with `/btw` during a run. Restore a workspace checkpoint and its conversation with `/undo` or `/revert`.
 
-See the [documentation](https://pi.dev/docs/latest) for full setup and usage instructions, or [visit pi.dev](https://pi.dev) for demos.
+See the [coding-agent changelog](packages/coding-agent/CHANGELOG.md) for the full release notes.
 
-## Run with Nix
+## Run upstream Pi with Nix
 
 ```bash
 nix run github:earendil-works/pi/stable
@@ -71,7 +65,7 @@ npm run update:model-catalog-pin
 
 ## Packages
 
-This monorepo contains the Pi CLI and its supporting libraries.
+This monorepo contains the source for Mana and its supporting Pi libraries. The public Mana release is available as `@minhle1342/mana`.
 
 | Package | Description |
 |---------|-------------|
@@ -107,7 +101,7 @@ npm run build         # Refresh model data, then build all packages
 npm run build:offline # Rebuild using existing model data without network access
 npm run check         # Lint, format, and type check
 ./test.sh            # Run tests (skips LLM-dependent tests without API keys)
-./pi-test.sh         # Run pi from sources (can be run from any directory)
+./pi-test.sh         # Run Mana from source (use pi-test.bat on Windows)
 ```
 
 ### Using local packages outside the monorepo
