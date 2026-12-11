@@ -6,6 +6,7 @@
 
 - Pasted clipboard images now appear as compact `[Image #n]` markers in the prompt editor instead of the full temp file path; the marker expands to the path on submit.
 - Added a built-in `/init` prompt template that inspects the repository and generates project instructions for future coding agents; it batches reads through codemode when that tool is active.
+- Added a selectable startup background theme (`backgroundTheme` in `/settings`): switch between the current perspective-grid scene and a colorful sunset-over-sea scene; the choice applies immediately and persists.
 
 ### Fixed
 
