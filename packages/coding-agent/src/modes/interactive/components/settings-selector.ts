@@ -16,6 +16,7 @@ import { formatHttpIdleTimeoutMs, HTTP_IDLE_TIMEOUT_CHOICES } from "../../../cor
 import { SETTINGS_DEFAULTS } from "../../../core/settings-defaults.ts";
 import {
 	CACHE_WARMING_MODES,
+	type BackgroundTheme,
 	type CacheWarmingMode,
 	type DefaultProjectTrust,
 	type FullscreenExitOutput,
@@ -97,6 +98,7 @@ export interface SettingsConfig {
 	clearOnShrink: boolean;
 	showTerminalProgress: boolean;
 	tuiMode: TuiMode;
+	backgroundTheme: BackgroundTheme;
 	fullscreenExitOutput: FullscreenExitOutput;
 	fullscreenScrollbar: ScrollViewScrollbar;
 	fullscreenCopyOnSelect: boolean;
@@ -138,6 +140,7 @@ export interface SettingsCallbacks {
 	onClearOnShrinkChange: (enabled: boolean) => void;
 	onShowTerminalProgressChange: (enabled: boolean) => void;
 	onTuiModeChange: (mode: TuiMode) => void;
+	onBackgroundThemeChange: (theme: BackgroundTheme) => void;
 	onFullscreenExitOutputChange: (output: FullscreenExitOutput) => void;
 	onFullscreenScrollbarChange: (mode: ScrollViewScrollbar) => void;
 	onFullscreenCopyOnSelectChange: (enabled: boolean) => void;
@@ -765,6 +768,27 @@ export class SettingsSelectorComponent extends Container {
 						.sort((a, b) => a - b)
 						.map(String),
 				],
+			},
+			{
+				id: "background-theme",
+				label: "Background theme",
+				description: "Animated background behind the startup header and start screen",
+				currentValue: config.backgroundTheme,
+				submenu: (currentValue, done) =>
+					new SelectSubmenu(
+						"Background Theme",
+						"Select the animated startup background.",
+						[
+							{ value: "grid", label: "Grid", description: "Current perspective grid scene" },
+							{ value: "sunset", label: "Sunset", description: "Colorful sunset over the sea" },
+						],
+						currentValue,
+						(value) => {
+							callbacks.onBackgroundThemeChange(value as BackgroundTheme);
+							done(value);
+						},
+						() => done(),
+					),
 			},
 			{
 				id: "theme",

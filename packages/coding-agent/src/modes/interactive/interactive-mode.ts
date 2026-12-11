@@ -1223,7 +1223,10 @@ export class InteractiveMode {
 
 		// Start screen for empty sessions: the editor's output is rendered here
 		// (the editor stays mounted in the dock).
-		this.startupBackdrop = new StartupBackdrop({ requestRender: () => this.ui.requestRender() });
+		this.startupBackdrop = new StartupBackdrop({
+			requestRender: () => this.ui.requestRender(),
+			theme: this.settingsManager.getBackgroundTheme(),
+		});
 		const startFooter = new Container();
 		startFooter.addChild(this.subagentStatus);
 		startFooter.addChild(this.footerContainer);
@@ -6502,6 +6505,7 @@ export class InteractiveMode {
 					clearOnShrink: this.settingsManager.getClearOnShrink(),
 					showTerminalProgress: this.settingsManager.getShowTerminalProgress(),
 					tuiMode: this.ui.mode,
+					backgroundTheme: this.settingsManager.getBackgroundTheme(),
 					fullscreenExitOutput: this.settingsManager.getFullscreenExitOutput(),
 					fullscreenScrollbar: this.settingsManager.getFullscreenScrollbar(),
 					fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
@@ -6676,6 +6680,10 @@ export class InteractiveMode {
 						this.settingsManager.setTuiMode(mode);
 						if (!this.activeStatusIndicator) this.statusContainer.clear();
 						this.showStatus(`TUI mode: ${mode}`);
+					},
+					onBackgroundThemeChange: (theme) => {
+						this.settingsManager.setBackgroundTheme(theme);
+						this.startupBackdrop?.setTheme(theme);
 					},
 					onFullscreenExitOutputChange: (output) => {
 						this.settingsManager.setFullscreenExitOutput(output);

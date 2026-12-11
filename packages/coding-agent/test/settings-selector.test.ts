@@ -113,6 +113,37 @@ describe("SettingsSelectorComponent", () => {
 		expect(output).toContain("→   light");
 	});
 
+	it("opens a selector for the background theme and reports the choice", () => {
+		const onBackgroundThemeChange = vi.fn();
+		const config = {
+			backgroundTheme: "grid",
+			defaultModel: "not set",
+			availableDefaultModels: [],
+			modelThinkingLevels: {},
+			availableThemes: [],
+			warnings: {},
+		} as unknown as SettingsConfig;
+		const callbacks = { onBackgroundThemeChange, onCancel: () => {} } as unknown as SettingsCallbacks;
+		const list = new SettingsSelectorComponent(config, callbacks).getSettingsList();
+
+		list.selectItem("background-theme");
+		list.handleInput("\r");
+		let output = stripAnsi(list.render(120).join("\n"));
+		expect(output).toContain("Background Theme");
+		expect(output).toContain("Grid");
+		expect(output).toContain("Sunset");
+
+		list.handleInput("\x1b[B");
+		list.handleInput("\r");
+		expect(onBackgroundThemeChange).toHaveBeenCalledWith("sunset");
+
+		// done(value) returned to the list with sunset current: reopening preselects it.
+		list.handleInput("\r");
+		output = stripAnsi(list.render(120).join("\n"));
+		expect(output.split("\n").find((line) => line.includes("Sunset"))).toContain("→");
+		expect(onBackgroundThemeChange).toHaveBeenCalledTimes(1);
+	});
+
 	it("keeps a configured automatic theme marked while browsing", () => {
 		const config = {
 			defaultModel: "not set",
