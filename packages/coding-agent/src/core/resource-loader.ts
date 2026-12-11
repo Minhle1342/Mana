@@ -1201,21 +1201,25 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private dedupePrompts(prompts: PromptTemplate[]): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] } {
 		const seen = new Map<string, PromptTemplate>();
 		const diagnostics: ResourceDiagnostic[] = [];
+		const bundledPromptsDir = getBundledPromptsDir();
 
 		for (const prompt of prompts) {
 			const existing = seen.get(prompt.name);
 			if (existing) {
-				diagnostics.push({
-					type: "collision",
-					message: `name "/${prompt.name}" collision`,
-					path: prompt.filePath,
-					collision: {
-						resourceType: "prompt",
-						name: prompt.name,
-						winnerPath: existing.filePath,
-						loserPath: prompt.filePath,
-					},
-				});
+				// Bundled templates load last by design; losing to a user template is the documented precedence, not a conflict.
+				if (!isPathWithin(bundledPromptsDir, prompt.filePath)) {
+					diagnostics.push({
+						type: "collision",
+						message: `name "/${prompt.name}" collision`,
+						path: prompt.filePath,
+						collision: {
+							resourceType: "prompt",
+							name: prompt.name,
+							winnerPath: existing.filePath,
+							loserPath: prompt.filePath,
+						},
+					});
+				}
 			} else {
 				seen.set(prompt.name, prompt);
 			}

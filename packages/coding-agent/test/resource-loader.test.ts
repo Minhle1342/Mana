@@ -253,6 +253,7 @@ Prompt content.`,
 			const inits = loader.getPrompts().prompts.filter((prompt) => prompt.name === "init");
 			expect(inits).toHaveLength(1);
 			expect(inits[0].content).toBe("Custom init content.");
+			expect(loader.getPrompts().diagnostics).toEqual([]);
 		});
 
 		it("should exclude the bundled init template when prompt templates are disabled", async () => {
@@ -336,6 +337,17 @@ Project skill`,
 
 			const prompt = loader.getPrompts().prompts.find((p) => p.name === "commit");
 			expect(prompt?.filePath).toBe(projectPromptPath);
+			expect(loader.getPrompts().diagnostics).toContainEqual(
+				expect.objectContaining({
+					type: "collision",
+					path: userPromptPath,
+					collision: expect.objectContaining({
+						name: "commit",
+						winnerPath: projectPromptPath,
+						loserPath: userPromptPath,
+					}),
+				}),
+			);
 
 			const skill = loader.getSkills().skills.find((s) => s.name === "collision-skill");
 			expect(skill?.filePath).toBe(projectSkillPath);
