@@ -4,7 +4,12 @@
 
 ### Added
 
+- Pasted clipboard images now appear as compact `[Image #n]` markers in the prompt editor instead of the full temp file path; the marker expands to the path on submit.
 - Added a built-in `/init` prompt template that inspects the repository and generates project instructions for future coding agents; it batches reads through codemode when that tool is active.
+
+### Fixed
+
+- Fixed automatic tab naming when an extension replaces the system prompt or a model omits the title tag. Untitled tabs fall back to a short label derived from the starting message.
 
 ## [1.6.1] - 2026-12-08
 

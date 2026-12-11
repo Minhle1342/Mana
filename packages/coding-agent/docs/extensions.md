@@ -658,6 +658,8 @@ The `systemPromptOptions` field gives extensions access to the same structured d
 
 Inside `before_agent_start`, `event.systemPrompt` and `ctx.getSystemPrompt()` both reflect the chained system prompt as of the current handler. Later `before_agent_start` handlers can still modify it again.
 
+When an interactive tab needs an automatic name, Pi appends the tab naming instruction after the handlers run, including when a handler replaces the system prompt.
+
 <a id="agent_start--agent_end--agent_settled"></a>
 
 #### agent_start / agent_end / agent_before_settle / agent_settled

@@ -60,6 +60,42 @@ describe("AgentSession prompt characterization", () => {
 		expect(harness.getPendingResponseCount()).toBe(0);
 	});
 
+	it.each([
+		["<tab_name>Repair login</tab_name>Done", "Repair login"],
+		["<tab_name>   </tab_name>Done", "Fix the login flow"],
+		["Done", "Fix the login flow"],
+	])("names an unnamed tab with a forced system prompt and response %s", async (response, name) => {
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", () => ({ systemPrompt: "Answer briefly." }));
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.session.autoNameFirstTurn = true;
+		const prompts: string[] = [];
+		harness.setResponses([
+			(context) => {
+				prompts.push(getCurrentSystemPrompt(context.messages));
+				return fauxAssistantMessage(response);
+			},
+			(context) => {
+				prompts.push(getCurrentSystemPrompt(context.messages));
+				return fauxAssistantMessage("Done again");
+			},
+		]);
+
+		await harness.session.prompt("Fix the\nlogin flow on Windows");
+		expect(getMessageText(harness.session.messages.at(-1)!)).toBe("Done");
+		await harness.session.prompt("Check the result");
+
+		expect(prompts[0]).toMatch(/^Answer briefly\.\n\n<tab_naming>/);
+		expect(prompts[1]).toBe("Answer briefly.");
+		expect(harness.sessionManager.getSessionName()).toBe(name);
+		expect(harness.eventsOfType("session_info_changed").map((event) => event.name)).toEqual([name]);
+	});
+
 	it("handles a tool call turn and waits for the follow-up LLM response", async () => {
 		const toolRuns: string[] = [];
 		const echoTool: AgentTool = {

@@ -4196,7 +4196,12 @@ export class InteractiveMode {
 				const filePath = path.join(tmpDir, fileName);
 				fs.writeFileSync(filePath, Buffer.from(image.bytes));
 
-				this.editor.insertTextAtCursor?.(filePath);
+				if (this.editor.insertImageMarker) {
+					this.editor.insertImageMarker(filePath);
+				} else {
+					// Custom editors from extensions may not implement image markers.
+					this.editor.insertTextAtCursor?.(filePath);
+				}
 				this.ui.requestRender();
 				return;
 			}

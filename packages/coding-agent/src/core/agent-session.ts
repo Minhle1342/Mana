@@ -2101,6 +2101,13 @@ export class AgentSession {
 				if (this._agentRunAbortRequested) break;
 				await this.agent.continue();
 			}
+			if (this.autoNameFirstTurn && !this.sessionManager.getSessionName()) {
+				const prompt = trigger.messageType === "user" ? trigger.prompt : trigger.message.customType;
+				const skill = parseSkillBlock(prompt);
+				const text = skill ? (skill.userMessage ?? skill.name) : prompt;
+				const name = text.trim().split(/\s+/, 4).join(" ").slice(0, 50).trimEnd();
+				this.setSessionName(name || "New session");
+			}
 		} finally {
 			if (this._checkpointPromise) {
 				await this._checkpointPromise;
@@ -2168,10 +2175,14 @@ export class AgentSession {
 				timestamp: Date.now(),
 			});
 		}
-		const isFirstTurn = !this.messages.some((m) => m.role === "assistant");
-		if (this.autoNameFirstTurn && isFirstTurn && !this.sessionManager.getSessionName()) {
-			result.systemPromptOptions.sections.tab_naming =
+		if (this.autoNameFirstTurn && !this.sessionManager.getSessionName()) {
+			const options = result.systemPromptOptions;
+			const instruction =
 				"At the very start of your response, provide a short 2-4 word title/summary for this task enclosed in <tab_name>...</tab_name>. For example: <tab_name>Fix login bug</tab_name>. After the tag, continue your normal response.";
+			options.sections.tab_naming = instruction;
+			if (options.forceSystemPrompt !== undefined) {
+				options.forceSystemPrompt += `\n\n<tab_naming>\n${instruction}\n</tab_naming>`;
+			}
 		}
 		const updateMessage = this._preparePromptAndToolLoadout(result.systemPromptOptions);
 		this._runSystemPromptOptions = result.systemPromptOptions;

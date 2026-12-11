@@ -1,3 +1,4 @@
+import { existsSync, rmSync } from "node:fs";
 import { beforeEach, expect, test, vi } from "vitest";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 
@@ -109,6 +110,31 @@ test.each([
 
 	expect(insertTextAtCursor).toHaveBeenCalledExactlyOnceWith(" /tmp/photo.png");
 	expect(mocks.readClipboardImage).not.toHaveBeenCalled();
+});
+
+test("pasted images become [Image #n] markers backed by a temp file", async () => {
+	const insertImageMarker = vi.fn<(filePath: string) => void>();
+	mocks.readClipboardFilePaths.mockResolvedValue(null);
+	mocks.readClipboardImage.mockResolvedValue({
+		bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+		mimeType: "image/png",
+	});
+	mocks.readClipboardText.mockResolvedValue(null);
+	const context = {
+		editor: { insertImageMarker },
+		showError: vi.fn(),
+		ui: { requestRender: vi.fn() },
+	};
+	const prototype = InteractiveMode.prototype as unknown as {
+		handleClipboardPaste(this: typeof context): Promise<void>;
+	};
+
+	await prototype.handleClipboardPaste.call(context);
+
+	const filePath = insertImageMarker.mock.calls[0]![0];
+	expect(filePath).toMatch(/pi-clipboard-.*\.png$/);
+	expect(existsSync(filePath)).toBe(true);
+	rmSync(filePath, { force: true });
 });
 
 test("bash mode shell-quotes file paths and inserts them as arguments", async () => {
