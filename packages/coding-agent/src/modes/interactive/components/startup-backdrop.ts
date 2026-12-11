@@ -7,7 +7,7 @@
  */
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";
-import { renderStartupScene, type BackgroundTheme } from "./startup-scene.ts";
+import { type BackgroundTheme, renderStartupScene } from "./startup-scene.ts";
 
 const DEFAULT_INTERVAL_MS = 100;
 /** Below this size the scene is unreadable, so the foreground stays plain. */

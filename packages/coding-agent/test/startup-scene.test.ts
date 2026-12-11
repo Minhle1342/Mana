@@ -41,7 +41,9 @@ describe("renderStartupScene", () => {
 
 	it("keeps grid output identical to the pre-sunset capture", () => {
 		const hash = (lines: string[]) => createHash("sha256").update(JSON.stringify(lines)).digest("hex");
-		expect(hash(renderStartupScene(40, 6, 0))).toBe("f8d357030e8cab8520a34da0c8b560581e496da1aa69b19178a23285dbcb3aba");
+		expect(hash(renderStartupScene(40, 6, 0))).toBe(
+			"f8d357030e8cab8520a34da0c8b560581e496da1aa69b19178a23285dbcb3aba",
+		);
 		expect(hash(renderStartupScene(80, 10, 1234))).toBe(
 			"bf8a78024da99933c83ef16edac9095fc8b29fcd4739aaf562403d5167e78a6d",
 		);

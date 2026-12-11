@@ -7,9 +7,8 @@
  */
 
 import { foregroundAnsi, rgbColor } from "@earendil-works/pi-tui";
+import type { BackgroundTheme } from "../../../core/settings-schema.ts";
 import { theme } from "../theme/theme.ts";
-
-import type { BackgroundTheme } from "../../core/settings-schema.ts";
 
 export type { BackgroundTheme };
 
@@ -187,7 +186,6 @@ function gradient(stops: readonly (readonly [number, RgbTuple])[], t: number): R
 function sunsetCellColor(
 	dotCx: number,
 	dotCy: number,
-	dotWidth: number,
 	dotHeight: number,
 	horizonY: number,
 	sunX: number,
@@ -234,8 +232,7 @@ function renderSunsetScene(columns: number, rows: number, timeMs: number): strin
 			} else {
 				const depthT = (dotY - horizonY) / Math.max(1, dotHeight - horizonY);
 				const pathHalf = sunR * (0.55 + depthT * 2.4);
-				const inPath =
-					Math.abs(dotX - sunX) < pathHalf * (0.55 + 0.45 * dotHash(Math.floor(dotX / 6), dotY, 13));
+				const inPath = Math.abs(dotX - sunX) < pathHalf * (0.55 + 0.45 * dotHash(Math.floor(dotX / 6), dotY, 13));
 				const threshold = inPath ? 0.5 : 0.045;
 				on = dotHash(dotX - frame * 7, dotY * 2, 23) < threshold && dotHash(Math.floor(dotX / 4), dotY, 29) >= 0.35;
 			}
@@ -265,9 +262,7 @@ function renderSunsetScene(columns: number, rows: number, timeMs: number): strin
 		let line = "";
 		let lastAnsi = "";
 		for (let column = 0; column < cellColumns; column++) {
-			const ansi = colorFor(
-				sunsetCellColor(column * 2 + 1, row * 4 + 2, dotWidth, dotHeight, horizonY, sunX, sunY, sunR),
-			);
+			const ansi = colorFor(sunsetCellColor(column * 2 + 1, row * 4 + 2, dotHeight, horizonY, sunX, sunY, sunR));
 			if (ansi !== lastAnsi) {
 				line += ansi;
 				lastAnsi = ansi;

@@ -11,7 +11,7 @@ import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-wo
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";
 import { manaWordmark, supportsManaLogo } from "./pi-logo.ts";
-import { sliceAfterVisibleWidth, sliceToVisibleWidth, type StartupBackdrop } from "./startup-backdrop.ts";
+import { type StartupBackdrop, sliceAfterVisibleWidth, sliceToVisibleWidth } from "./startup-backdrop.ts";
 
 export interface StartScreenProps {
 	readonly logoLines: readonly string[];
