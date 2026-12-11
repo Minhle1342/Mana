@@ -435,6 +435,12 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.tuiMode,
 			}),
 		),
+		backgroundTheme: Type.Optional(
+			Type.Union([Type.Literal("grid"), Type.Literal("sunset")], {
+				description: "Animated background shown behind the startup header and start screen.",
+				default: SETTINGS_DEFAULTS.backgroundTheme,
+			}),
+		),
 		fullscreenExitOutput: Type.Optional(
 			Type.Union([Type.Literal("transcript"), Type.Literal("resume-hint")], {
 				description: "No effect in regular TUI mode.",
@@ -494,6 +500,7 @@ export type SessionShareDestination = NonNullable<SettingsInput["sessionShareDes
 export type PackageSource = Static<typeof PackageSourceSchema>;
 export type FullscreenExitOutput = NonNullable<SettingsInput["fullscreenExitOutput"]>;
 export type TuiMode = NonNullable<SettingsInput["tuiMode"]>;
+export type BackgroundTheme = NonNullable<SettingsInput["backgroundTheme"]>;
 export type CacheWarmingMode = NonNullable<SettingsInput["cacheWarming"]>;
 export interface Settings extends Omit<SettingsInput, "queueMode" | "retry" | "skills" | "websockets"> {
 	retry?: RetrySettings;

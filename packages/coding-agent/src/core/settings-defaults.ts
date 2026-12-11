@@ -61,6 +61,7 @@ export const SETTINGS_DEFAULTS = {
 	},
 	cacheWarming: "idle",
 	tuiMode: "fullscreen",
+	backgroundTheme: "grid",
 	fullscreenExitOutput: "transcript",
 	fullscreenScrollbar: "auto",
 	fullscreenCopyOnSelect: true,

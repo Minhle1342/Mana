@@ -718,6 +718,20 @@
       ],
       "default": "fullscreen"
     },
+    "backgroundTheme": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "grid"
+        },
+        {
+          "type": "string",
+          "const": "sunset"
+        }
+      ],
+      "description": "Animated background shown behind the startup header and start screen.",
+      "default": "grid"
+    },
     "fullscreenExitOutput": {
       "anyOf": [
         {

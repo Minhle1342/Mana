@@ -508,6 +508,29 @@ describe("SettingsManager", () => {
 		});
 	});
 
+	describe("background theme", () => {
+		it("defaults to grid and persists sunset", async () => {
+			const manager = SettingsManager.create(projectDir, agentDir);
+
+			expect(manager.getBackgroundTheme()).toBe("grid");
+
+			manager.setBackgroundTheme("sunset");
+			await manager.flush();
+
+			expect(manager.getBackgroundTheme()).toBe("sunset");
+			const savedSettings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8"));
+			expect(savedSettings.backgroundTheme).toBe("sunset");
+		});
+
+		it("falls back to grid for unsupported values", () => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ backgroundTheme: "other" }));
+
+			const manager = SettingsManager.create(projectDir, agentDir);
+
+			expect(manager.getBackgroundTheme()).toBe("grid");
+		});
+	});
+
 	it("validates and persists fullscreen settings", async () => {
 		const manager = SettingsManager.create(projectDir, agentDir);
 		expect(manager.getFullscreenExitOutput()).toBe("transcript");

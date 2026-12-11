@@ -9,8 +9,9 @@
 import { foregroundAnsi, rgbColor } from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";
 
-/** Startup backdrop scene: the current perspective grid, or the colorful sunset over the sea. */
-export type BackgroundTheme = "grid" | "sunset";
+import type { BackgroundTheme } from "../../core/settings-schema.ts";
+
+export type { BackgroundTheme };
 
 /** Braille dot bits, indexed by row * 2 + column within the 2x4 cell. */
 const DOT_BITS = [0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80];

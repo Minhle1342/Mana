@@ -11,6 +11,7 @@ import { stripBom } from "../utils/text.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 import type {
+	BackgroundTheme,
 	CacheWarmingMode,
 	CompactionModelOverride,
 	DefaultProjectTrust,
@@ -27,6 +28,7 @@ import type {
 } from "./settings-schema.ts";
 
 export type {
+	BackgroundTheme,
 	BranchSummarySettings,
 	CacheWarmingMode,
 	CodemodeMode,
@@ -1283,6 +1285,16 @@ export class SettingsManager {
 	setTuiMode(mode: TuiMode): void {
 		this.globalSettings.tuiMode = mode;
 		this.markModified("tuiMode");
+		this.save();
+	}
+
+	getBackgroundTheme(): BackgroundTheme {
+		return this.settings.backgroundTheme === "sunset" ? "sunset" : SETTINGS_DEFAULTS.backgroundTheme;
+	}
+
+	setBackgroundTheme(theme: BackgroundTheme): void {
+		this.globalSettings.backgroundTheme = theme;
+		this.markModified("backgroundTheme");
 		this.save();
 	}
 
