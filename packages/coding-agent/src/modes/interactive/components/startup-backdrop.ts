@@ -7,7 +7,7 @@
  */
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";
-import { renderStartupScene } from "./startup-scene.ts";
+import { renderStartupScene, type BackgroundTheme } from "./startup-scene.ts";
 
 const DEFAULT_INTERVAL_MS = 100;
 /** Below this size the scene is unreadable, so the foreground stays plain. */
@@ -18,6 +18,34 @@ const MIN_ROWS = 4;
 export interface StartupBackdropOptions {
 	readonly requestRender: () => void;
 	readonly intervalMs?: number;
+	readonly theme?: BackgroundTheme;
+}
+
+/** The part of `line` after `width` visible cells, keeping the last SGR before the cut. */
+export function sliceAfterVisibleWidth(line: string, width: number): string {
+	if (width <= 0) return line;
+	let visible = 0;
+	let lastAnsi = "";
+	let i = 0;
+	while (i < line.length) {
+		if (line[i] === "\x1b" && line[i + 1] === "[") {
+			let j = i + 2;
+			while (j < line.length) {
+				const code = line.charCodeAt(j);
+				j++;
+				if (code >= 0x40 && code <= 0x7e) break;
+			}
+			lastAnsi = line.slice(i, j);
+			i = j;
+			continue;
+		}
+		const char = String.fromCodePoint(line.codePointAt(i)!);
+		const charWidth = visibleWidth(char);
+		if (visible + charWidth > width) return lastAnsi + line.slice(i);
+		visible += charWidth;
+		i += char.length;
+	}
+	return "";
 }
 
 /** Whether the environment disables startup motion. pi has no OS-level reduced-motion source. */
@@ -28,6 +56,7 @@ export function startupAnimationDisabled(): boolean {
 export class StartupBackdrop {
 	private readonly requestRender: () => void;
 	private readonly intervalMs: number;
+	private theme: BackgroundTheme;
 	private active = false;
 	private frame = 0;
 	private timer: ReturnType<typeof setInterval> | undefined;
@@ -36,6 +65,20 @@ export class StartupBackdrop {
 	constructor(options: StartupBackdropOptions) {
 		this.requestRender = options.requestRender;
 		this.intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
+		this.theme = options.theme ?? "grid";
+	}
+
+	/** The scene currently rendered; the start screen uses it to avoid dimming colored scenes. */
+	getTheme(): BackgroundTheme {
+		return this.theme;
+	}
+
+	/** Switch the scene theme, dropping the cached frame so the next render uses the new scene. */
+	setTheme(theme: BackgroundTheme): void {
+		if (theme === this.theme) return;
+		this.theme = theme;
+		this.cache = undefined;
+		this.requestRender();
 	}
 
 	/** Start or stop the frame clock; inactive or disabled motion renders no background. */
@@ -59,7 +102,7 @@ export class StartupBackdrop {
 		if (!this.active || startupAnimationDisabled() || width < MIN_COLUMNS || rows < MIN_ROWS) return undefined;
 		const cached = this.cache;
 		if (cached && cached.width === width && cached.rows === rows && cached.frame === this.frame) return cached.lines;
-		const lines = renderStartupScene(width, rows, this.frame * this.intervalMs);
+		const lines = renderStartupScene(width, rows, this.frame * this.intervalMs, this.theme);
 		this.cache = { width, rows, frame: this.frame, lines };
 		return lines;
 	}
@@ -70,8 +113,10 @@ export class StartupBackdrop {
 		if (!background) return foreground;
 		return foreground.map((line, index) => {
 			const trimmed = line.replace(/ +$/, "");
-			const padding = background[index]!.slice(visibleWidth(trimmed));
-			return padding.length === 0 ? trimmed : trimmed + theme.fg("dim", padding);
+			const padding = sliceAfterVisibleWidth(background[index]!, visibleWidth(trimmed));
+			if (padding.length === 0) return trimmed;
+			// The sunset scene carries its own colors; dimming would nest ANSI and dull it.
+			return trimmed + (this.theme === "sunset" ? padding : theme.fg("dim", padding));
 		});
 	}
 
