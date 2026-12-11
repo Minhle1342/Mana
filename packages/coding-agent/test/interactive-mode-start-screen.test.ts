@@ -1,11 +1,13 @@
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
-import { Container, visibleWidth } from "@earendil-works/pi-tui";
+import { Container, Spacer, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SubagentViewState, SubagentViewSummary } from "../src/core/subagent-views.ts";
+import { DynamicBorder } from "../src/modes/interactive/components/dynamic-border.ts";
 import { manaLogoLines } from "../src/modes/interactive/components/pi-logo.ts";
 import { StartScreen } from "../src/modes/interactive/components/start-screen.ts";
 import { StartupBackdrop } from "../src/modes/interactive/components/startup-backdrop.ts";
 import { SubagentStatus } from "../src/modes/interactive/components/subagent-status.ts";
+import { ThemedText } from "../src/modes/interactive/components/themed-text.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -621,6 +623,20 @@ describe("InteractiveMode.isStartScreenVisible", () => {
 			},
 		};
 		expect(proto.isStartScreenVisible.call(ctx)).toBe(false);
+	});
+
+	it("shows the start screen when chatContainer only has status/warning lines", () => {
+		const ctx: StartScreenContext = {
+			chatContainer: {
+				children: [new Spacer(1), new ThemedText(() => "Opened Tab 2", 1, 0), new DynamicBorder()],
+			},
+			tabManager: {
+				getActiveTab: () => ({
+					session: { sessionManager: { getEntryCount: () => 0 }, messages: [], isStreaming: false },
+				}),
+			},
+		};
+		expect(proto.isStartScreenVisible.call(ctx)).toBe(true);
 	});
 
 	it("hides the start screen when not in fullscreen mode", () => {

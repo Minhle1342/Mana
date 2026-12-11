@@ -531,7 +531,17 @@ function startupSessionEmpty(
 	const slot = tabManager?.getActiveTab();
 	if (!slot) return false;
 	if (slot.session?.isStreaming) return false;
-	if (chatContainer && chatContainer.children.length > 0) return false;
+	// shortcut: status/warning/notice lines (Spacer, borders, plain text) share the chat container
+	// with real messages but are not conversation content, so they must not hide the start screen;
+	// real content (messages, tools, Markdown) still does. Upgrade to explicit transient tracking
+	// if a transient line ever needs a different component type.
+	if (
+		chatContainer?.children.some(
+			(child) => !(child instanceof Spacer || child instanceof DynamicBorder || child instanceof Text),
+		)
+	) {
+		return false;
+	}
 	const messages = slot.session?.messages;
 	if (messages) return messages.length === 0;
 	return (slot.session?.sessionManager?.getEntryCount() ?? 0) === 0;
