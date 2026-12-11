@@ -104,6 +104,25 @@ describe("StartScreen", () => {
 		expect(rendered.every((line) => visibleWidth(line) === 80)).toBe(true);
 	});
 
+	it("composites the sunset backdrop without moving the layout or corrupting color", () => {
+		const backdrop = new StartupBackdrop({ requestRender: () => {}, theme: "sunset" });
+		backdrop.setActive(true);
+		const screen = new StartScreen({
+			logoLines: manaLogoLines(),
+			editor: mockEditor(["> "]),
+			footer: mockFooter(),
+			backdrop,
+			getHeight: () => 30,
+		});
+		const rendered = screen.render(80);
+		backdrop.dispose();
+
+		expect(rendered).toHaveLength(30);
+		expect(rendered[11]).toContain("███╗");
+		expect(rendered.every((line) => visibleWidth(line) === 80)).toBe(true);
+		expect(rendered.some((line) => line.includes("\x1b["))).toBe(true);
+	});
+
 	it("centers each logo line over the backdrop, like the plain screen", () => {
 		const backdrop = new StartupBackdrop({ requestRender: () => {} });
 		backdrop.setActive(true);

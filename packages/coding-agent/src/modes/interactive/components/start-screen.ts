@@ -11,7 +11,7 @@ import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-wo
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";
 import { manaWordmark, supportsManaLogo } from "./pi-logo.ts";
-import type { StartupBackdrop } from "./startup-backdrop.ts";
+import { sliceAfterVisibleWidth, sliceToVisibleWidth, type StartupBackdrop } from "./startup-backdrop.ts";
 
 export interface StartScreenProps {
 	readonly logoLines: readonly string[];
@@ -52,10 +52,12 @@ function dimPart(part: string): string {
 
 /**
  * `line` placed at column `left` over a background row. The rest of the row keeps the background, dimmed, so the line
- * stays exactly as wide as the same row without a backdrop.
+ * stays exactly as wide as the same row without a backdrop. A colored scene keeps its own colors instead of the dim.
  */
-function overlayBackground(scene: string, left: number, line: string): string {
-	return dimPart(scene.slice(0, left)) + line + dimPart(scene.slice(left + visibleWidth(line)));
+function overlayBackground(scene: string, left: number, line: string, colored: boolean): string {
+	const prefix = sliceToVisibleWidth(scene, left);
+	const suffix = sliceAfterVisibleWidth(scene, left + visibleWidth(line));
+	return (colored ? prefix : dimPart(prefix)) + line + (colored ? suffix : dimPart(suffix));
 }
 
 /** Start screen component: logo above editor above footer, the whole block vertically centered. */
@@ -122,9 +124,10 @@ export class StartScreen implements Component {
 
 		const coloredLogo = logo.map((line) => theme.fg("accent", line));
 		const background = this.props.backdrop?.render(safeWidth, height);
+		const colored = this.props.backdrop?.getTheme() === "sunset";
 		const backgroundRow = (row: number) => {
 			const scene = background?.[row];
-			return scene ? dimPart(scene) : " ".repeat(safeWidth);
+			return scene ? (colored ? scene : dimPart(scene)) : " ".repeat(safeWidth);
 		};
 
 		this.logoHeight = coloredLogo.length;
@@ -148,7 +151,7 @@ export class StartScreen implements Component {
 			const scene = background?.[row];
 			result.push(
 				scene
-					? overlayBackground(scene, centeredLeft(visibleWidth(line), safeWidth), line)
+					? overlayBackground(scene, centeredLeft(visibleWidth(line), safeWidth), line, colored)
 					: centerLine(line, safeWidth),
 			);
 			row++;
@@ -159,7 +162,7 @@ export class StartScreen implements Component {
 			if (vw >= safeWidth) {
 				result.push(line);
 			} else if (scene) {
-				result.push(overlayBackground(scene, this.editorLeft, line));
+				result.push(overlayBackground(scene, this.editorLeft, line, colored));
 			} else {
 				const right = Math.max(0, safeWidth - vw - this.editorLeft);
 				result.push(" ".repeat(this.editorLeft) + line + " ".repeat(right));

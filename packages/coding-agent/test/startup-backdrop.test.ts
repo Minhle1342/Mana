@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	StartupBackdrop,
 	sliceAfterVisibleWidth,
+	sliceToVisibleWidth,
 	startupAnimationDisabled,
 } from "../src/modes/interactive/components/startup-backdrop.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
@@ -133,5 +134,8 @@ describe("StartupBackdrop", () => {
 		expect(sliceAfterVisibleWidth("abcdef", 2)).toBe("cdef");
 		expect(sliceAfterVisibleWidth("abcdef", 0)).toBe("abcdef");
 		expect(sliceAfterVisibleWidth("abcdef", 9)).toBe("");
+		expect(sliceToVisibleWidth(colored, 2)).toBe("\x1b[38;2;1;2;3mab");
+		expect(sliceToVisibleWidth(colored, 0)).toBe("");
+		expect(sliceToVisibleWidth("abcdef", 9)).toBe("abcdef");
 	});
 });

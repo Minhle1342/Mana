@@ -21,6 +21,31 @@ export interface StartupBackdropOptions {
 	readonly theme?: BackgroundTheme;
 }
 
+/** The first `width` visible cells of `line`, keeping ANSI sequences inside the cut. */
+export function sliceToVisibleWidth(line: string, width: number): string {
+	if (width <= 0) return "";
+	let visible = 0;
+	let i = 0;
+	while (i < line.length && visible < width) {
+		if (line[i] === "\x1b" && line[i + 1] === "[") {
+			let j = i + 2;
+			while (j < line.length) {
+				const code = line.charCodeAt(j);
+				j++;
+				if (code >= 0x40 && code <= 0x7e) break;
+			}
+			i = j;
+			continue;
+		}
+		const char = String.fromCodePoint(line.codePointAt(i)!);
+		const charWidth = visibleWidth(char);
+		if (visible + charWidth > width) break;
+		visible += charWidth;
+		i += char.length;
+	}
+	return line.slice(0, i);
+}
+
 /** The part of `line` after `width` visible cells, keeping the last SGR before the cut. */
 export function sliceAfterVisibleWidth(line: string, width: number): string {
 	if (width <= 0) return line;
