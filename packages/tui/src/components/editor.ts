@@ -234,6 +234,8 @@ interface EditorSnapshot {
 	state: EditorState;
 	pastes: Map<number, string>;
 	pasteCounter: number;
+	imagePaths: Map<number, string>;
+	imageCounter: number;
 }
 
 interface LayoutLine {
@@ -366,6 +368,10 @@ export class Editor implements Component, Focusable {
 	// Paste tracking for large pastes
 	private pastes: Map<number, string> = new Map();
 	private pasteCounter: number = 0;
+
+	// Image markers: [Image #n] in the text expands to the file path on read or submit
+	private imagePaths: Map<number, string> = new Map();
+	private imageCounter: number = 0;
 
 	// Bracketed paste mode buffering
 	private pasteBuffer: string = "";
@@ -1367,11 +1373,14 @@ export class Editor implements Component, Focusable {
 			const markerRegex = new RegExp(`\\[paste #${pasteId}( (\\+\\d+ lines|\\d+ chars))?\\]`, "g");
 			result = result.replace(markerRegex, () => pasteContent);
 		}
+		for (const [imageId, filePath] of this.imagePaths) {
+			result = result.replace(new RegExp(`\\[Image #${imageId}\\]`, "g"), () => filePath);
+		}
 		return result;
 	}
 
 	/**
-	 * Get text with paste markers expanded to their actual content.
+	 * Get text with paste and image markers expanded to their actual content.
 	 * Use this when you need the full content (e.g., for external editor).
 	 */
 	getExpandedText(): string {
@@ -1397,6 +1406,8 @@ export class Editor implements Component, Focusable {
 		}
 		this.pastes.clear();
 		this.pasteCounter = 0;
+		this.imagePaths.clear();
+		this.imageCounter = 0;
 		this.setTextInternal(normalized);
 	}
 
@@ -1412,6 +1423,21 @@ export class Editor implements Component, Focusable {
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
 		this.insertTextAtCursorInternal(text);
+	}
+
+	/**
+	 * Insert a compact [Image #n] marker in place of an image file path.
+	 * The marker expands to the path in getExpandedText() and on submit.
+	 */
+	insertImageMarker(filePath: string): void {
+		this.imageCounter += 1;
+		this.imagePaths.set(this.imageCounter, filePath);
+		const line = this.state.lines[this.state.cursorLine] ?? "";
+		const before = this.state.cursorCol > 0 ? line[this.state.cursorCol - 1] : "";
+		const after = line[this.state.cursorCol] ?? "";
+		const leadingSpace = before && !/\s/.test(before) ? " " : "";
+		const trailingSpace = !after || !/\s/.test(after) ? " " : "";
+		this.insertTextAtCursor(`${leadingSpace}[Image #${this.imageCounter}]${trailingSpace}`);
 	}
 
 	/**
@@ -1644,6 +1670,8 @@ export class Editor implements Component, Focusable {
 		this.clearSelection();
 		this.pastes.clear();
 		this.pasteCounter = 0;
+		this.imagePaths.clear();
+		this.imageCounter = 0;
 		this.exitHistoryBrowsing();
 		this.scrollOffset = 0;
 		this.undoStack.clear();
@@ -2398,7 +2426,13 @@ export class Editor implements Component, Focusable {
 	}
 
 	private pushUndoSnapshot(): void {
-		this.undoStack.push({ state: this.state, pastes: this.pastes, pasteCounter: this.pasteCounter });
+		this.undoStack.push({
+			state: this.state,
+			pastes: this.pastes,
+			pasteCounter: this.pasteCounter,
+			imagePaths: this.imagePaths,
+			imageCounter: this.imageCounter,
+		});
 		this.redoStack.clear();
 	}
 
@@ -2406,7 +2440,13 @@ export class Editor implements Component, Focusable {
 		this.exitHistoryBrowsing();
 		const snapshot = this.undoStack.pop();
 		if (!snapshot) return;
-		this.redoStack.push({ state: this.state, pastes: this.pastes, pasteCounter: this.pasteCounter });
+		this.redoStack.push({
+			state: this.state,
+			pastes: this.pastes,
+			pasteCounter: this.pasteCounter,
+			imagePaths: this.imagePaths,
+			imageCounter: this.imageCounter,
+		});
 		this.restoreSnapshot(snapshot);
 	}
 
@@ -2414,7 +2454,13 @@ export class Editor implements Component, Focusable {
 		this.exitHistoryBrowsing();
 		const snapshot = this.redoStack.pop();
 		if (!snapshot) return;
-		this.undoStack.push({ state: this.state, pastes: this.pastes, pasteCounter: this.pasteCounter });
+		this.undoStack.push({
+			state: this.state,
+			pastes: this.pastes,
+			pasteCounter: this.pasteCounter,
+			imagePaths: this.imagePaths,
+			imageCounter: this.imageCounter,
+		});
 		this.restoreSnapshot(snapshot);
 	}
 
@@ -2424,6 +2470,8 @@ export class Editor implements Component, Focusable {
 		Object.assign(this.state, snapshot.state);
 		this.pastes = snapshot.pastes;
 		this.pasteCounter = snapshot.pasteCounter;
+		this.imagePaths = snapshot.imagePaths;
+		this.imageCounter = snapshot.imageCounter;
 		this.lastAction = null;
 		this.preferredVisualCol = null;
 		if (this.onChange) {

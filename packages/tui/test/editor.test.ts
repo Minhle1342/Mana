@@ -3934,6 +3934,50 @@ describe("Editor component", () => {
 		});
 	});
 
+	describe("Image markers", () => {
+		it("shows [Image #n] in the editor and expands it to the path", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.insertImageMarker("/tmp/one.png");
+			editor.insertImageMarker("/tmp/two.png");
+
+			assert.strictEqual(editor.getText(), "[Image #1] [Image #2] ");
+			assert.strictEqual(editor.getExpandedText(), "/tmp/one.png /tmp/two.png ");
+		});
+
+		it("separates an image marker from surrounding text", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.handleInput("see");
+			editor.insertImageMarker("/tmp/one.png");
+			editor.handleInput("now");
+
+			assert.strictEqual(editor.getText(), "see [Image #1] now");
+		});
+
+		it("numbers from 1 again after submit", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			let submitted = "";
+			editor.onSubmit = (text) => {
+				submitted = text;
+			};
+			editor.insertImageMarker("/tmp/one.png");
+			editor.handleInput("\r");
+
+			assert.strictEqual(submitted, "/tmp/one.png");
+
+			editor.insertImageMarker("/tmp/two.png");
+			assert.strictEqual(editor.getText(), "[Image #1] ");
+		});
+
+		it("resets numbering on setText", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.insertImageMarker("/tmp/one.png");
+			editor.setText("");
+			editor.insertImageMarker("/tmp/two.png");
+
+			assert.strictEqual(editor.getText(), "[Image #1] ");
+		});
+	});
+
 	describe("Paste marker atomic behavior", () => {
 		/** Helper: simulate a large paste that creates a marker */
 		function pasteWithMarker(editor: Editor): string {

@@ -47,6 +47,12 @@ export interface EditorComponent extends Component {
 	insertTextAtCursor?(text: string): void;
 
 	/**
+	 * Insert an image marker (e.g. `[Image #1]`) that expands to its file path
+	 * on submit or via getExpandedText().
+	 */
+	insertImageMarker?(filePath: string): void;
+
+	/**
 	 * Get text with any markers expanded (e.g., paste markers).
 	 * Falls back to getText() if not implemented.
 	 */
