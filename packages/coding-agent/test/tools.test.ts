@@ -623,7 +623,9 @@ describe("Coding Agent Tools", () => {
 			await new Promise((resolve) => setTimeout(resolve, 300));
 			const request = controller.request();
 			const result = await exec;
-			const path = getTextOutput(result).match(/written to (\S+?\.log)/)?.[1];
+			const text = getTextOutput(result);
+			expect(text).toContain("Continue the current task with steps that do not depend on this command's result.");
+			const path = text.match(/written to (\S+?\.log)/)?.[1];
 			expect(path).toBeTruthy();
 			const earlyContent = await waitForFileContent(path!, "early");
 			expect(earlyContent).toContain("early");

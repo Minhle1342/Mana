@@ -8,6 +8,10 @@
 - Added a built-in `/init` prompt template that inspects the repository and generates project instructions for future coding agents; it batches reads through codemode when that tool is active.
 - Added a selectable startup background theme (`backgroundTheme` in `/settings`): switch between the current perspective-grid scene and a colorful sunset-over-sea scene; the choice applies immediately and persists.
 
+### Changed
+
+- When `Alt+G` backgrounds a shell command, the tool result asks the agent to continue the current task with steps that can run while the command is still in progress.
+
 ### Fixed
 
 - Fixed automatic tab naming when an extension replaces the system prompt or a model omits the title tag. Untitled tabs fall back to a short label derived from the starting message.

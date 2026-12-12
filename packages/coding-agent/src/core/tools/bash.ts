@@ -561,7 +561,7 @@ export function createShellToolDefinition(
 							content: [
 								{
 									type: "text",
-									text: `Command detached to background and still running. Combined output is written to ${outputPath}; no exit code will be reported.`,
+									text: `Command detached to background and still running. Combined output is written to ${outputPath}; no exit code will be reported.\n\nContinue the current task with steps that do not depend on this command's result. Do not wait for the command or repeatedly poll its output. Read the output file when you need the result to proceed or verify your work.`,
 								},
 							],
 							details: { fullOutputPath: outputPath },

@@ -24,6 +24,10 @@ The interview ends when every ladder dimension has an answer or an explicit "unk
 - Never answer on the user's behalf.
 - Never ask what the conversation, the repo, or a previous answer already establishes.
 
+## Explore the code before asking
+
+When an ambiguity concerns the current implementation, inspect the relevant code, call sites, tests, and configuration before asking the user. Follow the repository's exploration instructions and use verified findings to fill in the brief. If the evidence is missing or conflicting, state what you found and ask one focused question. Ask the user about product intent or preferences when the code cannot establish them.
+
 ## Question ladder
 
 Ask in this order, skipping what is already answered:
