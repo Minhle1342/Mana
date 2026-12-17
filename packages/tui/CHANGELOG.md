@@ -5,6 +5,7 @@
 ### Added
 
 - Added `Editor.insertImageMarker()`: the editor shows a compact `[Image #n]` marker and expands it to the image file path in `getExpandedText()` and on submit.
+- Exposed `TuiAltScreen.copyTextToClipboard()` so custom editors can use the fullscreen clipboard path and show the copy result.
 
 ## [1.6.1] - 2026-12-08
 

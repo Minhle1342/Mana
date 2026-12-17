@@ -1,18 +1,21 @@
-<p align="center">
-  <a href="https://pi.dev">
-    <img alt="Pi logo" src="https://pi.dev/logo-auto.svg" width="128">
-  </a>
-</p>
+```text
+███╗   ███╗  █████╗  ███╗   ██╗  █████╗
+████╗ ████║ ██╔══██╗ ████╗  ██║ ██╔══██╗
+██╔████╔██║ ███████║ ██╔██╗ ██║ ███████║
+██║╚██╔╝██║ ██╔══██║ ██║╚██╗██║ ██╔══██║
+██║ ╚═╝ ██║ ██║  ██║ ██║ ╚████║ ██║  ██║
+╚═╝     ╚═╝ ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═╝  ╚═╝
+```
 <p align="center">
   <a href="https://discord.com/invite/3cU7Bz4UPx"><img alt="Discord" src="https://img.shields.io/badge/discord-community-5865F2?style=flat-square&logo=discord&logoColor=white" /></a>
-  <a href="https://www.npmjs.com/package/@earendil-works/pi-coding-agent"><img alt="npm" src="https://img.shields.io/npm/v/@earendil-works/pi-coding-agent?style=flat-square&logo=npm&logoColor=white" /></a>
+  <a href="https://www.npmjs.com/package/@minhle1342/mana"><img alt="Mana on npm" src="https://img.shields.io/npm/v/@minhle1342/mana?style=flat-square" /></a>
 </p>
 
 > New issues and PRs from new contributors are closed automatically. Maintainers review closed submissions daily. See [CONTRIBUTING.md](https://github.com/earendil-works/pi/blob/main/CONTRIBUTING.md).
 
-# Pi
+# Mana
 
-Pi is a minimal, extensible agent harness that you can make your own.
+Mana is a terminal coding agent based on [Pi](https://github.com/earendil-works/pi).
 
 Adapt Pi to your workflows, not the other way around. Customize Pi with [extensions](docs/extensions.md), [skills](docs/skills.md), [prompt templates](docs/prompt-templates.md), and [themes](docs/themes.md). Bundle them as [Pi packages](docs/packages.md) and share via npm or git.
 

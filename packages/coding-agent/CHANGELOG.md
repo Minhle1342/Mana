@@ -2,14 +2,22 @@
 
 ## [Unreleased]
 
+### New Features
+
+- **Isolated subagents.** Configure reusable [Markdown profiles](docs/agents.md#markdown-profiles) and give parallel children [private Git worktrees](docs/agents.md#private-git-worktrees) with non-overlapping file claims.
+- **Switch tabs without losing live state.** Running tools, compaction, and side questions keep their state when you switch away and back. See [tab keybindings](docs/keybindings.md#tabs).
+- **Generate project instructions with `/init`.** The [bundled prompt](docs/prompt-templates.md#bundled-template) inspects the repository and accepts extra instructions on the command line.
+- **Choose a startup backdrop.** Pick Grid or Sunset in `/settings`; Mana remembers your choice. See [terminal and display settings](docs/settings.md#terminal-and-display).
+
 ### Added
 
 - Pasted clipboard images now appear as compact `[Image #n]` markers in the prompt editor instead of the full temp file path; the marker expands to the path on submit.
-- Added a built-in `/init` prompt template that inspects the repository and generates project instructions for future coding agents; it batches reads through codemode when that tool is active.
+- Added a [built-in `/init` prompt template](docs/prompt-templates.md#bundled-template) that inspects the repository and generates project instructions for future coding agents. It accepts instructions after `/init` and batches reads through codemode when that tool is active.
 - Added a selectable startup background theme (`backgroundTheme` in `/settings`): switch between the current perspective-grid scene and a colorful sunset-over-sea scene; the choice applies immediately and persists.
 - The interactive UI now streams the compaction summary while `/compact` or auto-compaction is running.
 - Added optional user Markdown profiles to Durable `agents` run and spawn requests. Children keep their resolved settings across recovery.
 - Added optional `ownedFiles` to Durable and example Process subagents. Opted-in children run in retained detached Git worktrees, and concurrent batches reject overlapping file claims.
+- Added GPT-6.3 Astra to the OpenAI and OpenAI Codex model lists. The OpenAI list also includes three Healthcare configurations and GPT-6.2 Astra for Law for accounts with eligible API access.
 
 ### Changed
 
@@ -26,6 +34,12 @@
 - Fixed the command palette clearing the editor draft when opening selectors such as `/model` and `/thinking`.
 - Fixed the subagent example losing text blocks, rewriting dollar sequences in chains, exceeding command-line limits on large tasks, and reporting success without an answer.
 - Fixed late stop and archive requests overwriting completed Durable child results.
+- Fixed transient status messages hiding the start screen before a conversation begins.
+- Fixed spurious collision warnings when a user or project prompt overrides a bundled prompt such as `/init`.
+
+### Removed
+
+- Removed GPT-5, GPT-5 Mini, GPT-5 Nano, GPT-5 Pro, GPT-5 Chat Latest, o3, and o3 Pro from the OpenAI API model list after their shutdowns. Azure deployment listings are unaffected.
 
 ## [1.6.1] - 2026-12-08
 

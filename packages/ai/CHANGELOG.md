@@ -9,7 +9,7 @@
 
 ### Removed
 
-- Removed GPT-5, GPT-5 Mini, GPT-5 Nano, GPT-5 Pro, GPT-5 Chat Latest, o3, and o3 Pro from the OpenAI catalog after their API shutdowns.
+- Removed GPT-5, GPT-5 Mini, GPT-5 Nano, GPT-5 Pro, GPT-5 Chat Latest, o3, and o3 Pro from the OpenAI API catalog after their shutdowns. Azure deployment listings are unaffected.
 
 ## [1.6.1] - 2026-12-08
 
