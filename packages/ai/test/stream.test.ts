@@ -985,8 +985,8 @@ describe("Generate E2E Tests", () => {
 		},
 	);
 
-	describe.skipIf(!process.env.ZAI_API_KEY)("zAI Provider (glm-5.2 via OpenAI Completions)", () => {
-		const llm = getModel("zai", "glm-5.2");
+	describe.skipIf(!process.env.ZAI_API_KEY)("zAI Provider (GLM-5.3 series via OpenAI Completions)", () => {
+		const llm = getModel("zai", "glm-5.3");
 
 		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
@@ -1009,7 +1009,7 @@ describe("Generate E2E Tests", () => {
 		});
 
 		it("should handle image input", { retry: 3 }, async () => {
-			await handleImage(llm);
+			await handleImage(getModel("zai", "glm-5.3-flash"));
 		});
 	});
 

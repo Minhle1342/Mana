@@ -36,6 +36,7 @@
 - Fixed late stop and archive requests overwriting completed Durable child results.
 - Fixed transient status messages hiding the start screen before a conversation begins.
 - Fixed spurious collision warnings when a user or project prompt overrides a bundled prompt such as `/init`.
+- Fixed Radius's missing public default by using GLM-5.4. After login, Mana waits for the account catalog and still prefers `balanced` when available.
 
 ### Removed
 

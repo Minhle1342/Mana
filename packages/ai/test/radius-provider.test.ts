@@ -38,9 +38,8 @@ afterEach(() => {
 describe("Radius provider catalogs", () => {
 	it("ships a static public catalog for the default gateway", () => {
 		const provider = radiusProvider();
-		expect(provider.getModels().length).toBeGreaterThan(0);
 		expect(provider.getModels()).toContainEqual(
-			expect.objectContaining({ id: "balanced", provider: "radius", api: "pi-messages" }),
+			expect.objectContaining({ provider: "radius", api: "pi-messages", baseUrl: "https://radius.pi.dev/v1" }),
 		);
 	});
 

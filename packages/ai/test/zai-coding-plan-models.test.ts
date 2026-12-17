@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { buildCatalog } from "../catalog/build.ts";
+import zai from "../catalog/providers/zai.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
 
 it("exposes GLM-5.3-Flash on the China Coding Plan catalog", () => {
@@ -23,12 +25,6 @@ it("exposes GLM-5.3-Flash on the China Coding Plan catalog", () => {
 });
 
 it("uses API-equivalent reference costs for Coding Plan models", () => {
-	expect(getBuiltinModel("zai", "glm-5.2").cost).toEqual({
-		input: 1.4,
-		output: 4.4,
-		cacheRead: 0.26,
-		cacheWrite: 0,
-	});
 	for (const provider of ["zai", "zai-coding-cn"] as const) {
 		for (const id of ["glm-5.3", "glm-5.4"] as const) {
 			expect(getBuiltinModel(provider, id).cost).toEqual({
@@ -41,8 +37,51 @@ it("uses API-equivalent reference costs for Coding Plan models", () => {
 	}
 });
 
-it("keeps zero costs for Coding Plan models without a matching API price", () => {
-	const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+it("preserves legacy GLM-5.2 effort and zero costs without a matching API price", () => {
+	const id = "glm-5.2-highspeed";
+	const catalog = buildCatalog(
+		[zai],
+		{
+			modelsDev: {
+				"zai-coding-plan": {
+					models: {
+						[id]: {
+							id,
+							name: "GLM-5.2 Highspeed",
+							type: "chat",
+							modalities: { input: ["text"], output: ["text"] },
+							capabilities: {
+								tools: { supported: true },
+								reasoning: { supported: true, effort: ["high", "max"] },
+							},
+							api: {},
+						},
+					},
+				},
+			},
+			modelsDevDecisions: {},
+			openRouter: { chat: [], images: [], classifiers: [] },
+			aiGateway: { chat: [], classifiers: [] },
+			nvidiaModelIds: new Map(),
+			radius: [],
+		},
+		false,
+	);
 
-	expect(getBuiltinModel("zai", "glm-5.2-highspeed").cost).toEqual(zeroCost);
+	expect(catalog.zai.chat).toMatchObject([
+		{
+			id,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			compat: { supportsReasoningEffort: true, zaiToolStream: true },
+			thinkingLevelMap: {
+				off: "none",
+				minimal: null,
+				low: null,
+				medium: null,
+				high: "high",
+				xhigh: null,
+				max: "max",
+			},
+		},
+	]);
 });

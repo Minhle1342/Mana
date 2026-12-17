@@ -23,7 +23,7 @@ export const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	openai: "gpt-6.2-sol",
 	azure: "gpt-6.2-sol",
 	"openai-codex": "gpt-6.2-sol",
-	radius: "balanced",
+	radius: "glm-5.4",
 	nvidia: "nvidia/nemotron-3.5-super-vl-120b-a12b",
 	omniroute: "auto",
 	freeaiapikey: "anthropic/claude-sonnet-5.5",

@@ -132,14 +132,16 @@ describe("post-login model discovery", () => {
 		vi.restoreAllMocks();
 	});
 
-	async function startLogin() {
+	async function startLogin(publicModelIds: string[] = []) {
 		harness = await createHarness();
 		vi.useFakeTimers();
 		const session = harness.session;
 		const model = harness.getModel();
 		const unknownModel = { ...model, id: "unknown", provider: "unknown", api: "unknown" };
 		const currentModel = vi.spyOn(session, "model", "get").mockReturnValue(unknownModel);
-		const availableModels = vi.spyOn(session.modelRuntime, "getAvailableSnapshot").mockReturnValue([]);
+		const availableModels = vi
+			.spyOn(session.modelRuntime, "getAvailableSnapshot")
+			.mockReturnValue(publicModelIds.map((id) => ({ ...model, provider: "radius", id })));
 		let finishRefresh = () => {};
 		vi.spyOn(session.modelRuntime, "refresh").mockImplementation(
 			(options) =>
@@ -180,11 +182,12 @@ describe("post-login model discovery", () => {
 	}
 
 	it.each([
-		{ models: ["fast", "balanced"], selected: "balanced" },
+		{ models: ["fast", "glm-5.4", "balanced"], selected: "balanced" },
+		{ models: ["fast", "glm-5.4"], selected: "glm-5.4" },
 		{ models: ["fast", "powerful"], selected: "fast" },
 	])("selects $selected from the refreshed catalog $models", async ({ models, selected }) => {
-		expect(defaultModelPerProvider.radius).toBe("balanced");
-		const login = await startLogin();
+		expect(defaultModelPerProvider.radius).toBe("glm-5.4");
+		const login = await startLogin(["glm-5.4"]);
 		await login.discover(models);
 		expect(login.setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "radius", id: selected }), {
 			persist: true,

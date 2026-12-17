@@ -7816,13 +7816,14 @@ export class InteractiveMode {
 		const actionLabel = authType === "oauth" ? `Logged in to ${providerName}` : `Saved API key for ${providerName}`;
 
 		const session = this.session;
-		// Dynamic catalogs may be empty until the first authenticated network refresh.
+		// Radius's authenticated catalog can differ from the public catalog even if the default is listed.
 		const deferSelection =
 			isUnknownModel(previousModel) &&
 			hasDefaultModelProvider(providerId) &&
-			!session.modelRuntime
-				.getAvailableSnapshot()
-				.some((model) => model.provider === providerId && model.id === defaultModelPerProvider[providerId]);
+			(providerId === "radius" ||
+				!session.modelRuntime
+					.getAvailableSnapshot()
+					.some((model) => model.provider === providerId && model.id === defaultModelPerProvider[providerId]));
 		const finishAuthentication = async () => {
 			let selectedModel: Model<any> | undefined;
 			let selectionError: string | undefined;
@@ -7838,8 +7839,9 @@ export class InteractiveMode {
 					selectionError = `${actionLabel}, but no models are available for that provider. Use /model to select a model.`;
 				} else {
 					const defaultModelId = defaultModelPerProvider[providerId];
-					// Radius catalogs vary by account; prefer balanced, then use catalog order.
+					// Keep the legacy preference for Radius accounts that still advertise it.
 					selectedModel =
+						(providerId === "radius" ? providerModels.find((model) => model.id === "balanced") : undefined) ??
 						providerModels.find((model) => model.id === defaultModelId) ??
 						(providerId === "radius" ? providerModels[0] : undefined);
 					if (!selectedModel) {
