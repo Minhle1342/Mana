@@ -168,4 +168,82 @@ describe("http dispatcher", () => {
 		expect(connectSpy.mock.calls[0]?.[0]).not.toHaveProperty("autoSelectFamily");
 		expect(net.getDefaultAutoSelectFamilyAttemptTimeout()).toBe(originalAttemptTimeoutMs);
 	});
+
+	it("reuses the installed dispatcher when the timeout is unchanged", () => {
+		configureHttpDispatcher(123_456);
+		const installed = undici.getGlobalDispatcher();
+
+		configureHttpDispatcher(123_456);
+		expect(undici.getGlobalDispatcher()).toBe(installed);
+
+		configureHttpDispatcher(300_000);
+		expect(undici.getGlobalDispatcher()).not.toBe(installed);
+	});
+
+	it("replaces the startup dispatcher when settings add a proxy at the same timeout", async () => {
+		configureHttpDispatcher();
+		const startupDispatcher = undici.getGlobalDispatcher();
+
+		try {
+			applyHttpProxySettings("http://proxy.invalid:8080");
+			configureHttpDispatcher();
+
+			expect(undici.getGlobalDispatcher()).not.toBe(startupDispatcher);
+		} finally {
+			if (undici.getGlobalDispatcher() !== startupDispatcher) await startupDispatcher.close();
+		}
+	});
+
+	it.each([
+		["http_proxy", "HTTP_PROXY", "http://proxy.invalid:8080"],
+		["https_proxy", "HTTPS_PROXY", "http://proxy.invalid:8080"],
+		["no_proxy", "NO_PROXY", "example.invalid"],
+	])("only replaces the dispatcher when the effective %s input changes", async (lower, upper, value) => {
+		const env = process.env;
+		configureHttpDispatcher();
+		const installed = undici.getGlobalDispatcher();
+
+		try {
+			// A plain environment object lets us exercise distinct casings on Windows too.
+			process.env = { ...env, [lower]: "", [upper]: value };
+			configureHttpDispatcher();
+			expect(undici.getGlobalDispatcher()).toBe(installed);
+
+			delete process.env[lower];
+			configureHttpDispatcher();
+			expect(undici.getGlobalDispatcher()).not.toBe(installed);
+		} finally {
+			process.env = env;
+			if (undici.getGlobalDispatcher() !== installed) await installed.close();
+		}
+	});
+
+	it("does not abort an in-flight streaming body when reconfigured mid-stream", async () => {
+		const server = http.createServer((_request, response) => {
+			response.writeHead(200, { "content-type": "text/plain" });
+			response.write("part1");
+			setTimeout(() => {
+				response.write("part2");
+				response.end();
+			}, 300);
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("Origin did not bind to a TCP port");
+		try {
+			configureHttpDispatcher(300_000);
+			const reader = (await fetch(`http://127.0.0.1:${address.port}/`)).body!.getReader();
+			const decoder = new TextDecoder();
+			expect(decoder.decode((await reader.read()).value)).toBe("part1");
+
+			// Tab switches and new-tab creation reconfigure while other tabs stream.
+			configureHttpDispatcher(60_000);
+			configureHttpDispatcher(300_000);
+
+			expect(decoder.decode((await reader.read()).value)).toBe("part2");
+			expect((await reader.read()).done).toBe(true);
+		} finally {
+			server.close();
+		}
+	}, 15_000);
 });

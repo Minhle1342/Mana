@@ -213,6 +213,15 @@ export function parseSkillBlock(text: string): ParsedSkillBlock | null {
 	};
 }
 
+/** Collapse whitespace and cut a tab name to 50 chars without splitting a word or surrogate pair. */
+function tabName(text: string): string {
+	const name = text.replace(/\s+/g, " ").trim();
+	if (name.length <= 50) return name;
+	const cut = Array.from(name).slice(0, 50).join("");
+	const space = cut.lastIndexOf(" ");
+	return (space > 0 ? cut.slice(0, space) : cut).trimEnd();
+}
+
 /**
  * Extract <tab_name>...</tab_name> from assistant message text, strip it in-place,
  * and return the cleaned tab name (max 50 chars).
@@ -223,10 +232,8 @@ export function extractAndStripTabName(message: AgentMessage): string | undefine
 		if (block.type === "text" && typeof block.text === "string") {
 			const match = block.text.match(/<tab_name>\s*([\s\S]*?)\s*<\/tab_name>\s*/i);
 			if (match) {
-				const rawName = match[1].replace(/\s+/g, " ").trim();
-				const name = rawName.slice(0, 50).trim();
 				block.text = block.text.replace(/<tab_name>[\s\S]*?<\/tab_name>\s*/i, "");
-				return name || undefined;
+				return tabName(match[1]) || undefined;
 			}
 		}
 	}
@@ -459,6 +466,7 @@ export class AgentSession {
 	// Event subscription state
 	private _unsubscribeAgent?: () => void;
 	private _eventListeners: AgentSessionEventListener[] = [];
+	private _compactionPreviewListeners = new Set<(text: string) => void>();
 	private _isAgentRunActive = false;
 	private _promptPreflightCount = 0;
 	private _agentRunAbortRequested = false;
@@ -1539,11 +1547,13 @@ export class AgentSession {
 	 * Session persistence is handled internally (saves messages on message_end).
 	 * Multiple listeners can be added. Returns unsubscribe function for this listener.
 	 */
-	subscribe(listener: AgentSessionEventListener): () => void {
+	subscribe(listener: AgentSessionEventListener, onCompactionPreview?: (text: string) => void): () => void {
 		this._eventListeners.push(listener);
+		if (onCompactionPreview) this._compactionPreviewListeners.add(onCompactionPreview);
 
 		// Return unsubscribe function for this specific listener
 		return () => {
+			if (onCompactionPreview) this._compactionPreviewListeners.delete(onCompactionPreview);
 			const index = this._eventListeners.indexOf(listener);
 			if (index !== -1) {
 				this._eventListeners.splice(index, 1);
@@ -1579,6 +1589,7 @@ export class AgentSession {
 		);
 		this._disconnectFromAgent();
 		this._eventListeners = [];
+		this._compactionPreviewListeners.clear();
 		if (this._cacheWarmer) {
 			this._cacheWarmer.onWarmed = undefined;
 			this._cacheWarmer.cancel();
@@ -2046,8 +2057,9 @@ export class AgentSession {
 	 * messages sent while before_agent_start handlers run are queued into this run instead of
 	 * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
 	 * @param onStarted Called once the run's messages are prepared, before the first request.
+	 * @param nameText The input after extension hooks but before expansion, used for the fallback tab name.
 	 */
-	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
+	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void, nameText?: string): Promise<void> {
 		this._isAgentRunActive = true;
 		this._agentRunAbortRequested = false;
 		let checkpointTurn: number | undefined;
@@ -2102,11 +2114,11 @@ export class AgentSession {
 				await this.agent.continue();
 			}
 			if (this.autoNameFirstTurn && !this.sessionManager.getSessionName()) {
-				const prompt = trigger.messageType === "user" ? trigger.prompt : trigger.message.customType;
-				const skill = parseSkillBlock(prompt);
-				const text = skill ? (skill.userMessage ?? skill.name) : prompt;
-				const name = text.trim().split(/\s+/, 4).join(" ").slice(0, 50).trimEnd();
-				this.setSessionName(name || "New session");
+				const started = trigger.messageType === "user" ? trigger.prompt : contentText(trigger.message.content, "");
+				const skill = parseSkillBlock(started);
+				// A prompt template command is a better label than the body it expanded to.
+				const text = skill ? (skill.userMessage ?? skill.name) : (nameText ?? started);
+				this.setSessionName(tabName(text.trim().split(/\s+/, 4).join(" ")) || "New session");
 			}
 		} finally {
 			if (this._checkpointPromise) {
@@ -2341,20 +2353,23 @@ export class AgentSession {
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
 		// start meanwhile (#9154). _startRun marks the run active synchronously, so there is no gap.
 		this._promptPreflightCount++;
-		let trigger: BeforeAgentStartTrigger | undefined;
+		let prepared: { trigger: BeforeAgentStartTrigger; nameText: string } | undefined;
 		try {
-			trigger = await this._preparePrompt(text, options);
+			prepared = await this._preparePrompt(text, options);
 		} finally {
 			this._promptPreflightCount--;
 		}
-		if (trigger) await this._startRun(trigger, () => preflightResult?.("started"));
+		if (prepared) await this._startRun(prepared.trigger, () => preflightResult?.("started"), prepared.nameText);
 	}
 
 	/**
 	 * Run input hooks, expand templates, queue while streaming, and validate model and auth.
-	 * Returns the run trigger, or undefined when the prompt was handled or queued.
+	 * Returns the run trigger and its unexpanded input, or undefined when the prompt was handled or queued.
 	 */
-	private async _preparePrompt(text: string, options?: PromptOptions): Promise<BeforeAgentStartTrigger | undefined> {
+	private async _preparePrompt(
+		text: string,
+		options?: PromptOptions,
+	): Promise<{ trigger: BeforeAgentStartTrigger; nameText: string } | undefined> {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 
@@ -2416,7 +2431,10 @@ export class AgentSession {
 			throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
 		}
 
-		return { messageType: "user", prompt: expandedText, images: currentImages };
+		return {
+			trigger: { messageType: "user", prompt: expandedText, images: currentImages },
+			nameText: currentText,
+		};
 	}
 
 	/**
@@ -3064,20 +3082,31 @@ export class AgentSession {
 	): Promise<CompactionResult> {
 		// Resolve the request only when Pi summarizes itself: routing may call models or fail.
 		const request = await this._getSummarizationRequestAuth(model, signal);
-		return compact(
-			preparation,
-			request.model,
-			request.apiKey,
-			request.headers,
-			customInstructions,
-			signal,
-			request.thinkingLevel,
-			this.agent.streamFunction,
-			request.env,
-			this.settingsManager.getRetrySettings(),
-			this._summarizationRetryCallbacks({ source: "compaction", reason }),
-			undefined, // sessionId
-		);
+		let preview = "";
+		const publishPreview = (text: string) => {
+			if (text === preview || (text && signal.aborted)) return;
+			preview = text;
+			for (const listener of this._compactionPreviewListeners) listener(text);
+		};
+		try {
+			return await compact(
+				preparation,
+				request.model,
+				request.apiKey,
+				request.headers,
+				customInstructions,
+				signal,
+				request.thinkingLevel,
+				this.agent.streamFunction,
+				request.env,
+				this.settingsManager.getRetrySettings(),
+				this._summarizationRetryCallbacks({ source: "compaction", reason }),
+				undefined, // sessionId
+				this._compactionPreviewListeners.size ? publishPreview : undefined,
+			);
+		} finally {
+			publishPreview("");
+		}
 	}
 
 	private _clearManualCompactionState(): void {

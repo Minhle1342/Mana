@@ -36,6 +36,12 @@ export function contextNote(text: string): string {
 	return `${CONTEXT_NOTE_PREFIX}${text}${CONTEXT_NOTE_SUFFIX}`;
 }
 
+/** Return a context note's own text without the frame, for display. */
+export function stripContextNoteFrame(text: string): string {
+	if (!text.startsWith(CONTEXT_NOTE_PREFIX) || !text.endsWith(CONTEXT_NOTE_SUFFIX)) return text;
+	return text.slice(CONTEXT_NOTE_PREFIX.length, -CONTEXT_NOTE_SUFFIX.length);
+}
+
 /**
  * Message type for bash executions via the ! command.
  */

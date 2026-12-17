@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import subagentExtension from "../examples/extensions/subagent/index.ts";
 import { CONFIG_DIR_NAME } from "../src/config.ts";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "../src/core/extensions/index.ts";
 import type { SubagentViewMetadata, SubagentViewPublisher, SubagentViewUpdate } from "../src/core/subagent-views.ts";
+import { type SubagentWorkspace, subagentWorkspaceEnv } from "../src/core/subagent-workspace.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../src/core/tools/truncate.ts";
 import { createHarness, type Harness } from "./suite/harness.ts";
 
@@ -37,6 +39,7 @@ interface TestSingleResult {
 	model?: string;
 	errorMessage?: string;
 	terminationSignal?: NodeJS.Signals;
+	workspace?: SubagentWorkspace;
 }
 
 interface TestSubagentDetails {
@@ -258,8 +261,138 @@ describe("subagent example extension", () => {
 
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.unstubAllEnvs();
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	describe("owned files", () => {
+		let repo: string;
+		function git(...args: string[]) {
+			return execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args], {
+				cwd: repo,
+				env: subagentWorkspaceEnv(),
+				encoding: "utf8",
+			});
+		}
+
+		beforeEach(() => {
+			repo = join(tempDir, "parent");
+			mkdirSync(repo);
+			createProjectAgent(repo);
+			git("init", "-q");
+			git("config", "core.hooksPath", join(tempDir, "no-hooks"));
+			git("commit", "--allow-empty", "-qm", "base");
+			for (const key of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(key, tempDir);
+			ctx = createContext(repo);
+		});
+
+		it("runs in the reported cwd and strips inherited Git redirects", async () => {
+			vi.stubEnv("GIT_DIR", join(repo, ".git"));
+			vi.stubEnv("GIT_WORK_TREE", repo);
+			vi.stubEnv("GIT_INDEX_FILE", join(repo, ".git", "index"));
+			const result = await executeSubagent(singleTask("workspace:done", { ownedFiles: ["owned.txt"] }));
+			const workspace = detailsOf(result).results[0].workspace;
+			expect(workspace).toBeDefined();
+			expect(resultText(result)).toContain("Retained workspace:");
+			expect(finalAssistantText(result)).toBe("done");
+			expect(views[0].metadata.cwd).toBe(workspace?.cwd);
+			expect(JSON.parse(readFileSync(join(workspace!.cwd, "owned.txt"), "utf8"))).toMatchObject({
+				cwd: workspace?.cwd,
+				assignment: expect.stringContaining('["owned.txt"]'),
+				gitVariables: [],
+			});
+			expect(existsSync(join(repo, "owned.txt"))).toBe(false);
+		});
+
+		it("rejects conflicts and declined trust before dispatch or checkout", async () => {
+			const task = { agent: "worker", task: "workspace:done", ownedFiles: ["owned.txt"] };
+			const conflict = await executeSubagent({
+				agentScope: "project",
+				tasks: [task, { ...task, ownedFiles: ["OWNED.TXT"] }],
+			});
+			expect(resultText(conflict)).toContain("Overlapping owned file");
+			expect(views).toEqual([]);
+			const confirm = vi.fn(async () => false);
+			const denied = await executeSubagent(
+				singleTask(task.task, { ownedFiles: task.ownedFiles, confirmProjectAgents: true }),
+				{
+					context: createInteractiveContext(ctx, confirm),
+				},
+			);
+			expect(confirm).toHaveBeenCalledOnce();
+			expect(resultText(denied)).toContain("not approved");
+			expect(git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+		});
+
+		it.each(["tasks", "chain"])("rejects top-level ownedFiles in %s mode before dispatch", async (mode) => {
+			const invocation = join(tempDir, "invocation.json");
+			const confirm = vi.fn(async () => true);
+			const result = await executeSubagent(
+				{
+					agentScope: "project",
+					ownedFiles: ["owned.txt"],
+					[mode]: [{ agent: "worker", task: fixtureScenario.recordInvocation(invocation) }],
+				},
+				{ context: createInteractiveContext(ctx, confirm) },
+			);
+			expect(resultText(result)).toContain("Specify ownedFiles per item");
+			expect(result.details).toMatchObject({ isError: true, results: [] });
+			expect(confirm).not.toHaveBeenCalled();
+			expect(existsSync(invocation)).toBe(false);
+			expect(views).toEqual([]);
+			expect(git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+		});
+
+		it("dispatches disjoint parallel assignments in separate checkouts", async () => {
+			const result = await executeSubagent({
+				agentScope: "project",
+				tasks: ["one.txt", "two.txt"].map((file) => ({
+					agent: "worker",
+					task: "workspace:done",
+					ownedFiles: [file],
+				})),
+			});
+			const [first, second] = detailsOf(result).results;
+			expect(first.status).toBe("completed");
+			expect(second.status).toBe("completed");
+			expect(first.workspace?.root).not.toBe(second.workspace?.root);
+			expect(existsSync(join(first.workspace!.cwd, "one.txt"))).toBe(true);
+			expect(existsSync(join(second.workspace!.cwd, "two.txt"))).toBe(true);
+			expect(existsSync(join(second.workspace!.cwd, "one.txt"))).toBe(false);
+		});
+
+		it("uses separate chain checkouts and substitutes only the previous answer", async () => {
+			const step = { agent: "worker", ownedFiles: ["owned.txt"] };
+			const result = await executeSubagent({
+				agentScope: "project",
+				chain: [
+					{ ...step, task: "workspace:first" },
+					{ ...step, task: "workspace:{previous}" },
+				],
+			});
+			const workspaces = detailsOf(result).results.map((entry) => entry.workspace?.root);
+			expect(workspaces).toHaveLength(2);
+			expect(new Set(workspaces).size).toBe(2);
+			expect(finalAssistantText(result, 1)).toBe("first");
+		});
+
+		it("retains writes when an isolated child aborts", async () => {
+			const controller = new AbortController();
+			const execution = executeSubagent(singleTask("workspace:hold", { ownedFiles: ["owned.txt"] }), {
+				signal: controller.signal,
+			});
+			try {
+				await waitFor(() => !!views[0] && existsSync(join(views[0].metadata.cwd, "owned.txt")));
+			} finally {
+				controller.abort();
+			}
+			const result = await execution;
+			const child = detailsOf(result).results[0];
+			expect(child.status).toBe("aborted");
+			expect(existsSync(join(child.workspace!.cwd, "owned.txt"))).toBe(true);
+			expect(resultText(result)).toContain("Retained workspace:");
+		});
 	});
 
 	describe("child lifecycle", () => {
@@ -303,12 +436,15 @@ describe("subagent example extension", () => {
 			);
 
 			await waitFor(() => updates.length >= 4);
-			const statuses = detailsOf(updates.at(-1)!).results.map((result) => result.status);
+			const update = updates.at(-1)!;
+			const statuses = detailsOf(update).results.map((result) => result.status);
 			writeFileSync(releaseFile, "release");
 			await execution;
 
 			expect(statuses.filter((status) => status === "running")).toHaveLength(4);
 			expect(statuses.filter((status) => status === "pending")).toHaveLength(1);
+			expect(renderText(tool, update)).not.toContain("Task:");
+			expect(renderText(tool, update, true)).toContain("Task:");
 		});
 
 		it.skipIf(process.platform === "win32")(
@@ -322,6 +458,25 @@ describe("subagent example extension", () => {
 				expect(resultText(result)).toContain("SIGTERM");
 			},
 		);
+
+		it.each([
+			["no-answer", "startup diagnostic"],
+			["unfinished-tool", "working"],
+		])("fails a zero-exit child with %s and retains its evidence", async (task, evidence) => {
+			const result = await executeSubagent(singleTask(task));
+
+			expect(detailsOf(result).results[0]).toMatchObject({ status: "failed", exitCode: 0 });
+			expect(resultText(result)).toContain("without a completed assistant answer");
+			expect(resultText(result)).toContain(evidence);
+			expect(views[0].updates.at(-1)?.state).toBe("failed");
+		});
+
+		it("keeps final text when generation reaches its length limit", async () => {
+			const result = await executeSubagent(singleTask("length"));
+
+			expect(detailsOf(result).results[0].status).toBe("completed");
+			expect(resultText(result)).toBe("partial answer");
+		});
 
 		it("preserves spawn errors for a nonexistent working directory", async () => {
 			const result = await executeSubagent(
@@ -628,6 +783,35 @@ describe("subagent example extension", () => {
 	});
 
 	describe("model-facing output and rendering", () => {
+		it("passes a 70 KB chain answer intact to the next child", async () => {
+			const result = await executeSubagent({
+				chain: [
+					{ agent: "worker", task: fixtureScenario.large("handoff") },
+					{ agent: "worker", task: "echo:{previous}" },
+				],
+				agentScope: "project",
+				confirmProjectAgents: false,
+			});
+
+			expect(detailsOf(result).results.map(({ status }) => status)).toEqual(["completed", "completed"]);
+			const expected = `${"x".repeat(60 * 1024)}\n${"line\n".repeat(2100)}`;
+			expect(finalAssistantText(result, 1) === expected).toBe(true);
+		});
+
+		it("substitutes all answer text parts literally at every chain placeholder", async () => {
+			const result = await executeSubagent({
+				chain: [
+					{ agent: "worker", task: "multipart" },
+					{ agent: "worker", task: "echo:head\n{previous}\n{previous}" },
+				],
+				agentScope: "project",
+				confirmProjectAgents: false,
+			});
+
+			const answer = `first $& $$ $' $\` {previous}\r\n\n  "quotes" & | < > ^ % ! \u{1D11E}\t `;
+			expect(resultText(result)).toBe(`head\n${answer}\n${answer}`);
+		});
+
 		it.each([
 			{ name: "single", params: singleTask(fixtureScenario.large("single")) },
 			{
@@ -673,7 +857,7 @@ describe("subagent example extension", () => {
 			const child = detailsOf(result).results[0];
 			expect.soft(child.errorMessage).toBe("provider evidence");
 			expect.soft(child.stderr).toContain("stderr evidence");
-			expect.soft(finalAssistantText(result)).toContain("assistant evidence");
+			expect.soft(resultText(result)).toContain("Assistant output: assistant evidence\nmore assistant evidence");
 
 			const expanded = renderText(tool, result, true);
 			expect.soft(expanded).toContain("provider evidence");
@@ -712,7 +896,10 @@ describe("subagent example extension", () => {
 			expect(views[0].updates.at(-1)).toMatchObject({
 				live: undefined,
 				liveMessage: undefined,
-				messages: [{ role: "assistant", text: "streamed ", message: { stopReason: "toolUse" } }],
+				messages: [
+					{ role: "assistant", text: "streamed ", message: { stopReason: "toolUse" } },
+					{ role: "assistant", text: "finished", message: { stopReason: "stop" } },
+				],
 			});
 			expect(views[0].updates.at(-1)?.tools).toMatchObject([
 				{

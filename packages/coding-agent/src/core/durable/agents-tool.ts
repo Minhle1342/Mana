@@ -7,6 +7,7 @@ import type { DurableAgentManager } from "./manager.ts";
 const requestSchema = Type.Object({
 	name: Type.String({ minLength: 1 }),
 	task: Type.String({ minLength: 1 }),
+	profile: Type.Optional(Type.String({ minLength: 1, description: "Name of a user Markdown agent profile" })),
 	model: Type.Optional(Type.Object({ provider: Type.String(), modelId: Type.String() })),
 	thinkingLevel: Type.Optional(
 		Type.Union([
@@ -20,6 +21,12 @@ const requestSchema = Type.Object({
 		]),
 	),
 	cwd: Type.Optional(Type.String()),
+	ownedFiles: Type.Optional(
+		Type.Array(Type.String(), {
+			minItems: 1,
+			description: "Literal repository-root-relative files (use /); opts into a retained private Git worktree",
+		}),
+	),
 	tools: Type.Optional(
 		Type.Array(Type.String(), {
 			description: "Durable tool names; parent extensions and MCP tools are not installed in children",
@@ -59,7 +66,7 @@ export function createDurableAgentsTool({ host, sessionManager }: DurableAgentsT
 		description:
 			"Run or spawn up to eight independent coding agents. run waits for answers; spawn returns IDs immediately. " +
 			"Use send (steer/followUp), stop, archive, status and answer during this task. Only you control children; their screens are read only. " +
-			"Your final answer cancels remaining child work and expires every child ID. Children use Durable coding tools with optional model, thinkingLevel, cwd, tools and instructions overrides.",
+			"Your final answer cancels remaining child work and expires every child ID. Children use Durable coding tools with an optional user Markdown profile and model, thinkingLevel, cwd, tools and instructions overrides.",
 		parameters: agentsSchema,
 		defaultActive: false,
 		executionMode: "sequential",
@@ -77,7 +84,14 @@ export function createDurableAgentsTool({ host, sessionManager }: DurableAgentsT
 				case "run":
 				case "spawn": {
 					if (!params.agents) throw new Error("Agents are required for run/spawn");
-					const requests = params.agents.map(({ name, task, tools, ...agent }) => ({ name, task, tools, agent }));
+					const requests = params.agents.map(({ name, task, profile, tools, ownedFiles, ...agent }) => ({
+						name,
+						task,
+						profile,
+						tools,
+						ownedFiles,
+						agent,
+					}));
 					if (params.action === "run") {
 						value = (
 							await host.run(toolCallId, requests, signal, (result) => {
@@ -93,12 +107,14 @@ export function createDurableAgentsTool({ host, sessionManager }: DurableAgentsT
 							})
 						).results;
 					} else {
-						value = await host.spawn(
+						const ids = await host.spawn(
 							owner?.id ?? `task:${toolCallId}`,
 							owner?.branchId ?? sessionManager.getLeafId() ?? "",
 							toolCallId,
 							requests,
+							signal,
 						);
+						value = await host.spawnResults(ids);
 					}
 					break;
 				}

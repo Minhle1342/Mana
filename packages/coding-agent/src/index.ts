@@ -349,6 +349,13 @@ export type {
 	SubagentViewSummary,
 	SubagentViewTool,
 } from "./core/subagent-views.ts";
+export {
+	createSubagentWorkspace,
+	type SubagentWorkspace,
+	subagentWorkspaceEnv,
+	validateSubagentOwnership,
+	workspaceTask,
+} from "./core/subagent-workspace.ts";
 export { type EditDiffResult, generateDiffString, generateUnifiedPatch } from "./core/tools/edit-diff.ts";
 // Tools
 export {

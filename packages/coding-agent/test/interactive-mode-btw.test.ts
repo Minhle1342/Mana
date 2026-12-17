@@ -14,6 +14,7 @@ interface FakeSession {
 
 type BtwContext = {
 	btw?: unknown;
+	btwBySession: Map<unknown, unknown>;
 	defaultEditor: { onSubmit?: (text: string) => void | Promise<void> };
 	editor: {
 		getText: () => string;
@@ -70,6 +71,7 @@ function createContext(): BtwContext {
 		prompt: vi.fn(async () => {}),
 	};
 	const target: BtwContext = {
+		btwBySession: new Map(),
 		defaultEditor: {},
 		editor: {
 			getText: () => editorText,

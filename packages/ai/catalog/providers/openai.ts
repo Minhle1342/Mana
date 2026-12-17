@@ -15,6 +15,7 @@ import {
 	OPENAI_MID_CONVO_EFFORT_MODEL_IDS,
 	OPENAI_STANDARD_COSTS,
 	OPENAI_TOOL_SEARCH_MODEL_IDS,
+	openAiStandardCost,
 	withOpenAiLongContextPricing,
 } from "../families/openai.ts";
 
@@ -22,6 +23,24 @@ const BASE_URL = "https://api.openai.com/v1";
 
 // models.dev lists this alias, but it is not accepted by OpenAI APIs.
 const UNSUPPORTED_MODEL_IDS = new Set(["gpt-5.6"]);
+
+// OpenAI API shutdown dates do not apply to Azure deployments, which share these upstream entries.
+// https://developers.openai.com/api/docs/deprecations
+const RETIRED_MODEL_IDS = new Set([
+	"gpt-5",
+	"gpt-5-2025-08-07",
+	"gpt-5-mini",
+	"gpt-5-mini-2025-08-07",
+	"gpt-5-nano",
+	"gpt-5-nano-2025-08-07",
+	"gpt-5-pro",
+	"gpt-5-pro-2025-10-06",
+	"gpt-5-chat-latest",
+	"o3",
+	"o3-2025-04-16",
+	"o3-pro",
+	"o3-pro-2025-06-10",
+]);
 
 // Keep direct OpenAI requests in the short-context pricing tier by default. Users can opt into the
 // larger context through model overrides, so retain long-context cost metadata on the capped models.
@@ -38,6 +57,7 @@ const SHORT_CONTEXT_CAPPED_MODEL_IDS = new Set([
 	"gpt-6.1-terra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	"gpt-6.3-astra",
 ]);
 const LONG_CONTEXT_PRICING_MODEL_IDS = new Set([...SHORT_CONTEXT_CAPPED_MODEL_IDS, "gpt-5.4-pro", "gpt-5.5-pro"]);
 
@@ -56,7 +76,7 @@ const NONE_REASONING_MODEL_IDS = new Set([
 	"gpt-6-luna",
 ]);
 
-// Not listed by models.dev.
+// Not listed by models.dev. Keep the shared seed for Azure; OpenAI filters it in finalizeAll.
 const GPT_5_CHAT_LATEST: Model<"openai-responses"> = {
 	id: "gpt-5-chat-latest",
 	name: "GPT-5 Chat Latest",
@@ -69,6 +89,16 @@ const GPT_5_CHAT_LATEST: Model<"openai-responses"> = {
 	contextWindow: 128000,
 	maxTokens: 16384,
 };
+
+// Responses configurations for approved organizations, with verified limits, pricing, and effort.
+// https://developers.openai.com/api/docs/changelog
+// https://developers.openai.com/api/docs/pricing
+const SPECIALIZED_MODELS = [
+	{ id: "gpt-6.3-astra-healthcare", name: "GPT-6.3 Astra Healthcare", base: "gpt-6.3-astra", off: null },
+	{ id: "gpt-6.1-terra-healthcare", name: "GPT-6.1 Terra Healthcare", base: "gpt-6.1-terra", off: "none" },
+	{ id: "gpt-6-luna-healthcare", name: "GPT-6 Luna Healthcare", base: "gpt-6-luna", off: "none" },
+	{ id: "gpt-6.2-astra-law", name: "GPT-6.2 Astra for Law", base: "gpt-6.2-astra", off: null },
+] as const;
 
 // OpenAI Decisions API (public beta): gpt-6-luna is its only model. It bills input tokens only,
 // with the same long-context multiplier as chat requests. Only API keys work: Sign in with ChatGPT
@@ -114,10 +144,27 @@ export default defineProvider({
 				baseUrl: BASE_URL,
 				// Audio models are only served on Chat Completions.
 				protocol: "responses",
-				include: (source) => !UNSUPPORTED_MODEL_IDS.has(source.id),
+				include: ({ id }) => !UNSUPPORTED_MODEL_IDS.has(id) && !SPECIALIZED_MODELS.some((model) => model.id === id),
 				map: correctUpstream,
 			}),
-			[GPT_5_CHAT_LATEST],
+			[
+				structuredClone(GPT_5_CHAT_LATEST),
+				...SPECIALIZED_MODELS.map(
+					({ id, name, base, off }): Model<"openai-responses"> => ({
+						id,
+						name,
+						api: "openai-responses",
+						baseUrl: BASE_URL,
+						provider: "openai",
+						reasoning: true,
+						input: ["text", "image"],
+						cost: openAiStandardCost(base),
+						contextWindow: OPENAI_LONG_CONTEXT_INPUT_THRESHOLD,
+						maxTokens: 128000,
+						thinkingLevelMap: { off, minimal: null },
+					}),
+				),
+			],
 		),
 	classifiers: () => CLASSIFIER_MODELS,
 	finalize: (model) => {
@@ -139,5 +186,8 @@ export default defineProvider({
 			mergeCompat(responsesModel, { supportsMidConvoEffort: true });
 		}
 		withInputLimits(model, { maxRequestBytes: 512 * 1024 * 1024, images: { maxPerRequest: 1500 } });
+	},
+	finalizeAll: (models) => {
+		models.splice(0, models.length, ...models.filter((model) => !RETIRED_MODEL_IDS.has(model.id)));
 	},
 });

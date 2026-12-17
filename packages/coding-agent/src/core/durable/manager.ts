@@ -4,8 +4,10 @@ import { dirname, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
 import {
+	type Agent,
 	type AgentChange,
 	type Conversation,
+	type ConversationId,
 	type ConversationView,
 	configure,
 	createGroup,
@@ -13,11 +15,28 @@ import {
 	LiveDoc,
 	type Observation,
 	type Observer,
+	type TaskId,
 } from "@earendil-works/pi-durable";
 import lockfile from "proper-lockfile";
+import { findExactModelReferenceMatch } from "../model-resolver.ts";
 import type { SessionManager } from "../session-manager.ts";
-import { type AgentGroupRun, type RunAgentGroupOptions, runAgentGroup } from "./group.ts";
+import {
+	createSubagentWorkspace,
+	validateSubagentOwnership,
+	verifySubagentWorkspace,
+	type WorkspaceIdentity,
+	workspaceTask,
+} from "../subagent-workspace.ts";
+import {
+	type AgentGroupRun,
+	abortPersistedWork,
+	assertDurableWorkspaceEnv,
+	type RunAgentGroupOptions,
+	retireRestoredGroups,
+	runAgentGroup,
+} from "./group.ts";
 import { openDurableAgentHarness } from "./harness.ts";
+import { loadAgentProfile } from "./profiles.ts";
 import { AgentScopes, type AgentTaskScope, type ChildReport, type RegisteredChild } from "./registry.ts";
 import { durableStorePath, openDurableStore } from "./store.ts";
 import { ChildAnchor, ChildReporter, PersistentAgentTasks } from "./tasks.ts";
@@ -25,8 +44,10 @@ import { ChildAnchor, ChildReporter, PersistentAgentTasks } from "./tasks.ts";
 export type ChildRequest = {
 	name: string;
 	task: string;
+	profile?: string;
 	agent?: AgentChange;
 	tools?: readonly string[];
+	ownedFiles?: readonly string[];
 };
 
 export type ChildSummary = RegisteredChild & { state: "working" | "answered" | "idle" };
@@ -80,13 +101,20 @@ export class DurableAgentManager {
 						lockfilePath: `${path}.host.lock`,
 					});
 					const storage = await openDurableStore(this.options.sessionManager, this.options.agentDir);
-					return await openDurableAgentHarness(storage, {
+					const host = await openDurableAgentHarness(storage, {
 						models: this.options.models,
 						cwd: this.options.profile().cwd,
 						extensions: [PersistentAgentTasks],
 						settings: { afterFailedRun: "withdraw" },
 						scheduling: "paused",
 					});
+					try {
+						await this.recover(host.harness, host.root);
+						return host;
+					} catch (error) {
+						await host.harness.close(BACKGROUND_CONTEXT);
+						throw error;
+					}
 				} catch (error) {
 					await this.release?.();
 					this.release = undefined;
@@ -100,15 +128,65 @@ export class DurableAgentManager {
 
 	/** Reopens only existing storage; finished scopes never regain presentation or request admission. */
 	async restore(): Promise<void> {
-		if (!existsSync(durableStorePath(this.options.sessionManager, this.options.agentDir))) return;
-		await this.open();
-		const scope = await this.scope();
-		if (scope && (scope.phase === "finalizing" || this.finalizingMarked(scope.id))) await this.finalize();
-		else if (scope?.phase === "active") {
-			this.activeId = scope.id;
-			const { harness } = await this.open();
-			for (const child of Object.values(scope.children)) this.follow(harness, child);
+		if (existsSync(durableStorePath(this.options.sessionManager, this.options.agentDir))) await this.open();
+	}
+
+	private async recover(harness: Harness, root: Conversation): Promise<void> {
+		const scope = (await harness.snapshot(AgentScopes, root.id, BACKGROUND_CONTEXT))?.current;
+		const inspection = await harness.inspect(BACKGROUND_CONTEXT);
+		if (scope && scope.phase !== "finalized" && (scope.phase === "finalizing" || this.finalizingMarked(scope.id))) {
+			this.finalizing = true;
+			// Conversation.abort() starts scheduling before it writes its marks.
+			await abortPersistedWork(harness, inspection, () => true);
+			await this.finish(root, scope);
+			return;
 		}
+
+		await retireRestoredGroups(harness, root, inspection);
+		const pending = new Set<TaskId>(inspection.tasks.map(({ record }) => record.id));
+		const conversations = new Set<ConversationId>();
+		const reporters = new Set<TaskId>();
+		const failures = new Map<string, string>();
+		const children = Object.values(scope?.children ?? {});
+		for (const child of children) {
+			const { workspace, conversationId } = child;
+			if (
+				!workspace ||
+				(!child.reporters.some((id) => pending.has(id)) &&
+					!inspection.tasks.some(({ record }) => record.conversationId === conversationId) &&
+					!inspection.submissions.some((submission) => submission.conversationId === conversationId))
+			)
+				continue;
+			try {
+				assertDurableWorkspaceEnv();
+				await verifySubagentWorkspace(workspace);
+			} catch (error) {
+				conversations.add(conversationId);
+				for (const id of child.reporters) reporters.add(id);
+				failures.set(child.id, String(error));
+			}
+		}
+		if (failures.size) {
+			await abortPersistedWork(
+				harness,
+				inspection,
+				(conversationId, taskId) =>
+					conversations.has(conversationId) || (taskId !== undefined && reporters.has(taskId)),
+			);
+			await root.commit(async (tx) => {
+				const { current } = await tx.doc(AgentScopes, root.id);
+				if (!current) return;
+				for (const [id, error] of failures) current.children[id].outcome ??= { status: "failed", error };
+			}, BACKGROUND_CONTEXT);
+		}
+		// This is the first point where any wait can start the shared scheduler.
+		if (scope?.phase === "active") {
+			this.activeId = scope.id;
+			for (const child of children) {
+				for (const reporter of child.reporters) if (pending.has(reporter)) this.follow(harness, reporter);
+			}
+		}
+		if (inspection.tasks.length) harness.resume();
 	}
 
 	/** Restart finalizes rather than resumes when either durable step of finalize() reached the transcript. */
@@ -119,7 +197,7 @@ export class DurableAgentManager {
 	}
 
 	private async scope(): Promise<Readonly<AgentTaskScope> | null> {
-		if (!this.host) return null;
+		if (!this.host && !existsSync(durableStorePath(this.options.sessionManager, this.options.agentDir))) return null;
 		const { harness, root } = await this.open();
 		return (await harness.snapshot(AgentScopes, root.id, BACKGROUND_CONTEXT))?.current ?? null;
 	}
@@ -136,33 +214,79 @@ export class DurableAgentManager {
 		return !this.closed && !this.finalizing && this.activeId === id;
 	}
 
-	private async profiles(requests: readonly ChildRequest[]): Promise<ChildRequest[]> {
-		if (!requests.length || requests.length > 8) throw new Error("A group requires between one and eight agents");
-		const names = new Set<string>();
-		for (const request of requests) {
-			if (!request.name.trim() || !request.task.trim() || names.has(request.name))
-				throw new Error("Agent names and tasks must be nonempty; names must be unique");
-			names.add(request.name);
-		}
-		const profile = this.options.profile();
-		const { root } = await this.open();
-		const available = (await root.agent(BACKGROUND_CONTEXT)).tools;
+	private profiles(requests: readonly ChildRequest[], available: Agent["tools"]) {
+		const parent = this.options.profile();
 		return requests.map((request) => {
-			const tools = request.tools?.map((name) => {
+			const profile =
+				request.profile === undefined ? undefined : loadAgentProfile(this.options.agentDir, request.profile);
+			const allowed = profile?.tools;
+			const tools = (request.tools ?? allowed)?.map((name) => {
 				const tool = available.find((tool) => tool.name === name);
-				if (!tool) throw new Error(`Unknown Durable tool: ${name}`);
+				if (!tool) {
+					throw new Error(
+						request.tools === undefined
+							? `Agent profile ${request.profile}: unknown Durable tool: ${name}`
+							: `Unknown Durable tool: ${name}`,
+					);
+				}
+				if (allowed && !allowed.includes(name)) {
+					throw new Error(`Agent profile ${request.profile} does not allow tool: ${name}`);
+				}
 				return tool;
 			});
+			const agent = { ...parent, ...(profile && { instructions: profile.instructions }), ...request.agent };
+			if (profile?.model !== undefined && request.agent?.model === undefined) {
+				const model = findExactModelReferenceMatch(profile.model, this.options.models.getModels());
+				if (!model)
+					throw new Error(`Agent profile ${request.profile}: unknown or ambiguous model ${profile.model}`);
+				agent.model = { provider: model.provider, modelId: model.id };
+			}
 			return {
-				...request,
+				name: request.name,
+				task: request.task,
 				agent: {
-					...profile,
-					...request.agent,
+					...agent,
 					...(tools === undefined ? {} : { tools }),
-					cwd: resolve(profile.cwd, request.agent?.cwd ?? profile.cwd),
+					cwd: resolve(parent.cwd, request.agent?.cwd ?? parent.cwd),
 				},
 			};
 		});
+	}
+
+	private admission(requests: readonly ChildRequest[], tools: Agent["tools"], signal: AbortSignal | undefined) {
+		const retained: string[] = [];
+		const prepare = async () => {
+			const agents = this.profiles(requests, tools);
+			if (!requests.some(({ ownedFiles }) => ownedFiles !== undefined)) return { agents };
+			signal?.throwIfAborted();
+			validateSubagentOwnership(requests);
+			assertDurableWorkspaceEnv();
+			const workspaces: (WorkspaceIdentity | null)[] = [];
+			for (const [index, { ownedFiles }] of requests.entries()) {
+				const agent = agents[index];
+				const workspace = ownedFiles ? await createSubagentWorkspace(agent.agent.cwd, ownedFiles, signal) : null;
+				workspaces.push(workspace);
+				if (workspace) {
+					retained.push(workspace.root);
+					agent.agent.cwd = workspace.cwd;
+					agent.task = workspaceTask(agent.task, workspace);
+				}
+				signal?.throwIfAborted();
+			}
+			return { agents, workspaces };
+		};
+		let prepared: ReturnType<typeof prepare> | undefined;
+		return {
+			// A retried transaction must reuse any checkout already created by this admission.
+			prepare: () => {
+				prepared ??= prepare();
+				return prepared;
+			},
+			rethrow: (error: unknown): never => {
+				if (!retained.length) throw error;
+				throw new Error(`${error}\nRetained worktrees: ${retained.join(", ")}`, { cause: error });
+			},
+		};
 	}
 
 	/** Foreground calls share the same leased host and current profile as background children. */
@@ -172,9 +296,18 @@ export class DurableAgentManager {
 		signal: AbortSignal | undefined,
 		onProgress: RunAgentGroupOptions["onProgress"],
 	): Promise<AgentGroupRun> {
-		const agents = await this.profiles(requests);
+		validateRequests(requests);
 		const { harness, root } = await this.open();
-		return runAgentGroup({ harness, root, groupId: commandId, agents, signal, onProgress });
+		const { tools } = await root.agent(BACKGROUND_CONTEXT);
+		const admission = this.admission(requests, tools, signal);
+		return runAgentGroup({
+			harness,
+			root,
+			groupId: commandId,
+			agents: admission.prepare,
+			signal,
+			onProgress,
+		}).catch(admission.rethrow);
 	}
 
 	/** Starts a group atomically; the command receipt reuses the original children on replay. */
@@ -183,71 +316,97 @@ export class DurableAgentManager {
 		branchId: string,
 		commandId: string,
 		requests: readonly ChildRequest[],
+		signal?: AbortSignal,
 	): Promise<readonly string[]> {
 		if (this.closed) throw new Error("The owning task has ended");
-		const profile = this.options.profile();
-		const agents = await this.profiles(requests);
+		validateRequests(requests);
 		const { harness, root } = await this.open();
-		const children = await root.commit(async (tx) => {
-			const registry = await tx.doc(AgentScopes, root.id);
-			if (registry.retired[scopeId]) throw new Error("The owning task has ended");
-			if (this.finalizing && registry.current && registry.current.phase !== "finalized")
-				throw new Error("The owning task has ended");
-			if (registry.current?.id === scopeId && registry.current.phase !== "active")
-				throw new Error("The owning task has ended");
-			if (registry.current && registry.current.id !== scopeId && registry.current.phase !== "finalized")
-				throw new Error("Another task still owns the children");
-			if (registry.current?.id !== scopeId)
-				registry.current = { id: scopeId, branchId, phase: "active", children: {}, commands: {}, reports: {} };
-			const scope = registry.current;
-			const previous = scope.commands[commandId];
-			// Drafts cannot escape a commit; the receipt returns plain values to the host.
-			if (previous) return previous.map((id) => ({ ...scope.children[id] }));
-			for (const request of requests)
-				if (Object.values(scope.children).some((child) => child.name === request.name))
-					throw new Error(`Agent ${request.name} already exists`);
-			const anchor = await tx.createTask(ChildAnchor, null, {
-				ownership: { kind: "conversation" },
-				background: true,
-			});
-			const group = await createGroup(tx, { groupId: commandId, ownerTaskId: anchor, agents });
-			const result: RegisteredChild[] = [];
-			for (const [index, slot] of group.agents.entries()) {
-				const id = `${scopeId}:${slot.conversationId}`;
-				const reporterId = await tx.createTask(
-					ChildReporter,
-					{ scopeId, childId: id, conversationId: slot.conversationId, message: slot.task, followUp: false },
-					{ ownership: { kind: "conversation" }, background: true },
-				);
-				const child: RegisteredChild = {
-					id,
-					name: slot.name,
-					groupId: commandId,
-					conversationId: slot.conversationId,
-					archived: false,
-					requestId: `${reporterId}`,
-					reporterId,
-					reporters: [reporterId],
-					cwd: resolve(profile.cwd, requests[index].agent?.cwd ?? profile.cwd),
-					followsCwd: requests[index].agent?.cwd === undefined,
-				};
-				scope.children[id] = child;
-				result.push(child);
-			}
-			scope.commands[commandId] = result.map((child) => child.id);
-			return result;
-		}, BACKGROUND_CONTEXT);
+		const { tools } = await root.agent(BACKGROUND_CONTEXT);
+		const admission = this.admission(requests, tools, signal);
+		const children = await root
+			.commit(async (tx) => {
+				const registry = await tx.doc(AgentScopes, root.id);
+				if (registry.retired[scopeId]) throw new Error("The owning task has ended");
+				if (this.finalizing && registry.current && registry.current.phase !== "finalized")
+					throw new Error("The owning task has ended");
+				if (registry.current?.id === scopeId && registry.current.phase !== "active")
+					throw new Error("The owning task has ended");
+				if (registry.current && registry.current.id !== scopeId && registry.current.phase !== "finalized")
+					throw new Error("Another task still owns the children");
+				if (registry.current?.id !== scopeId)
+					registry.current = { id: scopeId, branchId, phase: "active", children: {}, commands: {}, reports: {} };
+				const scope = registry.current;
+				const previous = scope.commands[commandId];
+				// Drafts cannot escape a commit; the receipt returns plain values to the host.
+				if (previous) {
+					return previous.map((id) => {
+						const child = scope.children[id];
+						const workspace = child.workspace;
+						return {
+							...child,
+							...(workspace && { workspace: { ...workspace, ownedFiles: [...workspace.ownedFiles] } }),
+						};
+					});
+				}
+				for (const request of requests)
+					if (Object.values(scope.children).some((child) => child.name === request.name))
+						throw new Error(`Agent ${request.name} already exists`);
+				const { agents, workspaces } = await admission.prepare();
+				const anchor = await tx.createTask(ChildAnchor, null, {
+					ownership: { kind: "conversation" },
+					background: true,
+				});
+				const group = await createGroup(tx, { groupId: commandId, ownerTaskId: anchor, agents });
+				const result: RegisteredChild[] = [];
+				for (const [index, slot] of group.agents.entries()) {
+					const id = `${scopeId}:${slot.conversationId}`;
+					const reporterId = await tx.createTask(
+						ChildReporter,
+						{ scopeId, childId: id, conversationId: slot.conversationId, message: slot.task, followUp: false },
+						{ ownership: { kind: "conversation" }, background: true },
+					);
+					const workspace = workspaces?.[index];
+					const child: RegisteredChild = {
+						id,
+						name: slot.name,
+						groupId: commandId,
+						conversationId: slot.conversationId,
+						archived: false,
+						requestId: `${reporterId}`,
+						reporterId,
+						reporters: [reporterId],
+						cwd: agents[index].agent.cwd,
+						followsCwd: !workspace && requests[index].agent?.cwd === undefined,
+						...(workspace && { workspace }),
+					};
+					scope.children[id] = child;
+					result.push(child);
+				}
+				if (workspaces) signal?.throwIfAborted();
+				scope.commands[commandId] = result.map((child) => child.id);
+				return result;
+			}, BACKGROUND_CONTEXT)
+			.catch(admission.rethrow);
 		this.finalizing = false;
 		this.activeId = scopeId;
-		for (const child of children) this.follow(harness, child);
+		for (const child of children) this.follow(harness, child.reporterId);
 		this.changed();
 		return children.map((child) => child.id);
 	}
 
-	private follow(harness: Harness, child: RegisteredChild): void {
-		const key = `${child.reporterId}`;
+	/** Tool-facing locators for spawn IDs, including archived receipt replays. */
+	async spawnResults(ids: readonly string[]) {
+		const scope = await this.scope();
+		return ids.map((id) => {
+			const workspace = scope?.children[id]?.workspace;
+			return workspace ? { id, workspace } : id;
+		});
+	}
+
+	private follow(harness: Harness, reporterId: TaskId): void {
+		const key = `${reporterId}`;
 		if (this.requests.has(key)) return;
-		const wait = harness.waitForTask(child.reporterId, BACKGROUND_CONTEXT).then(() => this.changed());
+		const wait = harness.waitForTask(reporterId, BACKGROUND_CONTEXT).then(() => this.changed());
 		this.requests.set(key, wait);
 		void wait.catch(() => {
 			if (!this.closed) this.changed();
@@ -275,13 +434,23 @@ export class DurableAgentManager {
 			if (scope?.phase !== "active" || this.finalizing) throw new Error("The owning task has ended");
 			if (scope.commands[commandId]) return { ...scope.children[id] };
 			const target = scope.children[id];
+			if (target.workspace) {
+				assertDurableWorkspaceEnv();
+				await verifySubagentWorkspace(target.workspace);
+			}
 			if (target.followsCwd && !(await tx.doc(LiveDoc, target.conversationId)).run) {
 				await configure(tx, target.conversationId, { cwd: profile.cwd });
 				target.cwd = profile.cwd;
 			}
 			const reporterId = await tx.createTask(
 				ChildReporter,
-				{ scopeId: scope.id, childId: id, conversationId: child.conversationId, message, followUp },
+				{
+					scopeId: scope.id,
+					childId: id,
+					conversationId: child.conversationId,
+					message: target.workspace ? workspaceTask(message, target.workspace) : message,
+					followUp,
+				},
 				{ ownership: { kind: "conversation" }, background: true },
 			);
 			target.reporterId = reporterId;
@@ -292,7 +461,7 @@ export class DurableAgentManager {
 			scope.commands[commandId] = [id];
 			return { ...target };
 		}, BACKGROUND_CONTEXT);
-		this.follow(harness, reporter);
+		this.follow(harness, reporter.reporterId);
 		this.changed();
 	}
 
@@ -307,11 +476,15 @@ export class DurableAgentManager {
 		});
 		await root.commit(async (tx) => {
 			const scope = (await tx.doc(AgentScopes, root.id)).current;
-			if (scope?.phase === "active" && scope.children[id]) {
-				scope.children[id].outcome = { status: "aborted" };
-				if (action === "archive") scope.children[id].archived = true;
-				scope.commands[commandId] = [id];
+			if (scope?.phase !== "active" || scope.commands[commandId]) return;
+			const target = scope.children[id];
+			if (!target) return;
+			if (target.requestId === child.requestId) {
+				// The reporter can settle while cancellation is draining tasks.
+				target.outcome ??= { status: "aborted" };
+				if (action === "archive") target.archived = true;
 			}
+			scope.commands[commandId] = [id];
 		}, BACKGROUND_CONTEXT);
 		this.changed();
 	}
@@ -402,7 +575,10 @@ export class DurableAgentManager {
 		this.changed();
 		if (!this.host) return;
 		const { root } = await this.open();
-		const current = await this.scope();
+		await this.finish(root, await this.scope());
+	}
+
+	private async finish(root: Conversation, current: Readonly<AgentTaskScope> | null | undefined): Promise<void> {
 		// Both durable steps are attempted independently: restart finalizes instead of resuming when either one
 		// landed, so a failure in one must not skip the other.
 		const failures: unknown[] = [];
@@ -454,5 +630,16 @@ export class DurableAgentManager {
 			}
 		})();
 		return this.closePromise;
+	}
+}
+
+function validateRequests(requests: readonly ChildRequest[]): void {
+	if (!requests.length || requests.length > 8) throw new Error("A group requires between one and eight agents");
+	const names = new Set<string>();
+	for (const { name, task } of requests) {
+		if (!name.trim() || !task.trim() || names.has(name)) {
+			throw new Error("Agent names and tasks must be nonempty; names must be unique");
+		}
+		names.add(name);
 	}
 }

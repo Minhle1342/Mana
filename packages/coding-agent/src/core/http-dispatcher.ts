@@ -15,6 +15,8 @@ export const HTTP_IDLE_TIMEOUT_CHOICES = [
 
 const originalGlobalFetch = globalThis.fetch;
 let installedGlobalFetch: typeof globalThis.fetch | undefined;
+let installedDispatcher: undici.Dispatcher | undefined;
+let installedConfig: { timeoutMs: number; httpProxy: string; httpsProxy: string; noProxy: string } | undefined;
 
 export function parseHttpIdleTimeoutMs(value: unknown): number | undefined {
 	if (typeof value === "string") {
@@ -83,6 +85,22 @@ export function configureHttpDispatcher(timeoutMs: number = DEFAULT_HTTP_IDLE_TI
 	if (normalizedTimeoutMs === undefined) {
 		throw new Error(`Invalid HTTP idle timeout: ${String(timeoutMs)}`);
 	}
+	// Match EnvHttpProxyAgent's lowercase precedence, including explicitly empty values.
+	const httpProxy = process.env.http_proxy ?? process.env.HTTP_PROXY ?? "";
+	const httpsProxy = process.env.https_proxy ?? process.env.HTTPS_PROXY ?? "";
+	const noProxy = process.env.no_proxy ?? process.env.NO_PROXY ?? "";
+
+	// Tab switches and runtime creation should only swap the process globals when settings change.
+	if (
+		installedConfig?.timeoutMs === normalizedTimeoutMs &&
+		installedConfig.httpProxy === httpProxy &&
+		installedConfig.httpsProxy === httpsProxy &&
+		installedConfig.noProxy === noProxy &&
+		installedDispatcher !== undefined &&
+		undici.getGlobalDispatcher() === installedDispatcher
+	) {
+		return;
+	}
 	const dispatcher = withUndiciErrorListener(
 		new undici.EnvHttpProxyAgent({
 			allowH2: false,
@@ -97,6 +115,8 @@ export function configureHttpDispatcher(timeoutMs: number = DEFAULT_HTTP_IDLE_TI
 			factory: createUndiciOriginDispatcher,
 		}),
 	);
+	installedDispatcher = dispatcher;
+	installedConfig = { timeoutMs: normalizedTimeoutMs, httpProxy, httpsProxy, noProxy };
 	undici.setGlobalDispatcher(dispatcher);
 	// Keep fetch and the dispatcher on the same undici implementation. Node 26.0's
 	// bundled fetch can otherwise consume compressed responses through npm undici's

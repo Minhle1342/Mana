@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { TaskId } from "@earendil-works/pi-durable";
 import { Container, type TuiMouseEvent, VStack } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { agentHosts } from "../src/core/durable/lifecycle.ts";
 import type { ChildSummary, DurableAgentManager } from "../src/core/durable/manager.ts";
@@ -1370,6 +1371,8 @@ describe("InteractiveMode subagent views across tabs", () => {
 			chatContainer: new Container(),
 			showError: vi.fn(),
 			cancelBtw: vi.fn(),
+			btw: undefined,
+			btwBySession: new Map(),
 			applyRuntimeSettings: vi.fn(),
 			renderCurrentSessionState,
 			subscribeToAgent: vi.fn(),
@@ -1471,4 +1474,536 @@ describe("InteractiveMode subagent views across tabs", () => {
 		expect(renderCurrentSessionState).not.toHaveBeenCalled();
 		expect(context.tabManager.getActiveTab()?.id).toBe("tab-2");
 	});
+});
+
+describe("InteractiveMode streaming restore across tabs", () => {
+	beforeEach(() => initTheme("dark"));
+
+	it("re-mounts the in-flight message when rendering a tab switched back to mid-turn", () => {
+		const streamingMessage = {
+			role: "assistant",
+			content: [
+				{ type: "text", text: "working" },
+				{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "sleep 5" } },
+			],
+			api: "anthropic-messages",
+			provider: "anthropic",
+			model: "mock",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp: Date.now(),
+		};
+		const host = {
+			session: {
+				isStreaming: true,
+				agent: { state: { streamingMessage, pendingToolCalls: new Set<string>() } },
+			},
+			clearStatusIndicator: () => {},
+			showWorkingStatusIndicator: () => {},
+			chatContainer: new Container(),
+			loadedResourcesContainer: new Container(),
+			pendingMessagesContainer: new Container(),
+			pendingBashComponents: [] as never[],
+			pendingTools: new Map(),
+			streamingComponent: undefined,
+			streamingMessage: undefined,
+			toolContract: undefined,
+			hideThinkingBlock: false,
+			hiddenThinkingLabel: "Thinking",
+			outputPad: 1,
+			ui: { requestRender: () => {} },
+			settingsManager: { getCodeBlockIndent: () => "  " },
+			renderInitialMessages: () => {},
+			getMarkdownTransformers: () => [],
+			getMarkdownThemeWithSettings: (prototype as unknown as Record<string, () => unknown>)
+				.getMarkdownThemeWithSettings,
+			renderCurrentSessionState: prototype.renderCurrentSessionState,
+			createStreamingComponent: (prototype as unknown as Record<string, (message: typeof streamingMessage) => void>)
+				.createStreamingComponent,
+		};
+		const context = host as unknown as InteractiveModeTabContext & {
+			streamingComponent: unknown;
+			streamingMessage: unknown;
+			session: unknown;
+		};
+
+		prototype.renderCurrentSessionState.call(context);
+
+		expect(context.streamingMessage).toBe(streamingMessage);
+		expect(context.streamingComponent).toBeDefined();
+		expect(context.chatContainer.children).toContain(context.streamingComponent);
+		expect(context.pendingTools.size).toBe(0);
+	});
+});
+
+describe("InteractiveMode working indicator across tabs", () => {
+	beforeEach(() => initTheme("dark"));
+
+	it("tracks the working bar per tab instead of leaving it stuck after a background tab finishes", async () => {
+		type FakeSession = {
+			isStreaming: boolean;
+			isCompacting: boolean;
+			thinkingLevel: string;
+			agent: { state: { streamingMessage: undefined; pendingToolCalls: Set<string> } };
+			sessionManager: { getSessionName: () => undefined };
+			listeners: Array<(event: AgentSessionEvent) => Promise<void>>;
+			subscribe: (listener: (event: AgentSessionEvent) => Promise<void>) => () => void;
+			fire: (event: AgentSessionEvent) => Promise<void>;
+		};
+		const fakeSession = (): FakeSession => {
+			const session: FakeSession = {
+				isStreaming: false,
+				isCompacting: false,
+				thinkingLevel: "off",
+				agent: { state: { streamingMessage: undefined, pendingToolCalls: new Set<string>() } },
+				sessionManager: { getSessionName: () => undefined },
+				listeners: [],
+				subscribe: (listener) => {
+					session.listeners.push(listener);
+					return () => {};
+				},
+				fire: async (event) => {
+					for (const listener of session.listeners) await listener(event);
+				},
+			};
+			return session;
+		};
+		const sessionA = fakeSession();
+		const sessionB = fakeSession();
+		const slotA = { id: "tab-1", name: "Tab 1", session: sessionA, runtime: { isSessionEnding: false } };
+		const slotB = { id: "tab-2", name: "Tab 2", session: sessionB, runtime: { isSessionEnding: false } };
+		const slots = { active: slotA };
+		const editor = {
+			indicator: undefined as unknown,
+			embedWorkingStatus: true,
+			borderColor: undefined,
+			setWorkingStatusIndicator(indicator: unknown) {
+				this.indicator = indicator;
+			},
+			getText: () => "",
+			setText: () => {},
+			addToHistory: () => {},
+		};
+		const host = {
+			btw: undefined,
+			btwBySession: new Map(),
+			retryUiByTab: new Map(),
+			compactionQueues: new Map(),
+			pendingTools: new Map(),
+			pendingBashComponents: [] as never[],
+			chatContainer: new Container(),
+			loadedResourcesContainer: new Container(),
+			pendingMessagesContainer: new Container(),
+			statusContainer: new Container(),
+			activeStatusIndicator: undefined as { kind: string; dispose: () => void } | undefined,
+			activeStatusSession: undefined as unknown,
+			activeWorkingIndicatorEmbedded: false,
+			workingVisible: true,
+			workingMessage: undefined,
+			defaultWorkingMessage: "Working",
+			workingIndicatorOptions: undefined,
+			isBashMode: false,
+			isRestoringTabs: false,
+			unsubscribe: undefined as (() => void) | undefined,
+			tabSelection: undefined as unknown,
+			streamingComponent: undefined as unknown,
+			streamingMessage: undefined as unknown,
+			toolContract: undefined,
+			subagentUi: undefined,
+			commandPalette: undefined,
+			reloadBox: undefined,
+			editorContainer: new Container(),
+			defaultEditor: editor,
+			editor,
+			programStatus: { reset: () => {}, handleEvent: () => {} },
+			settingsManager: { getCodeBlockIndent: () => "  " },
+			ui: { requestRender: () => {} },
+			options: {},
+			tabManager: {
+				getActiveTab: () => slots.active,
+				getActiveSession: () => slots.active.session,
+				getAllTabs: () => [slotA, slotB],
+				switchTab: async (id: string) => {
+					const next = id === slotA.id ? slotA : slotB;
+					if (next === slots.active) return false;
+					slots.active = next;
+					return true;
+				},
+			},
+			applyRuntimeSettings: () => {},
+			bindCurrentSessionExtensions: async () => {},
+			renderInitialMessages: () => {},
+			updateAvailableProviderCount: async () => {},
+			updateEditorBorderColor: () => {},
+			updateTerminalTitle: () => {},
+			refreshTabBar: () => {},
+			saveTabState: () => {},
+			resetExtensionUI: () => {},
+			handleEvent: async () => {},
+			flushCompactionQueue: async () => {},
+			getMarkdownTransformers: () => [],
+			streamingRestore: null,
+		};
+		const hostRecord = host as unknown as Record<string, unknown>;
+		for (const name of [
+			"switchTab",
+			"rebindCurrentSession",
+			"renderCurrentSessionState",
+			"createStreamingComponent",
+			"subscribeToAgent",
+			"setupTabListeners",
+			"showWorkingStatusIndicator",
+			"showStatusIndicator",
+			"clearStatusIndicator",
+			"setEditorWorkingStatusIndicator",
+			"cancelBtw",
+			"detachBtw",
+			"attachBtw",
+			"clearBtwStatus",
+			"setBtwStatusIndicator",
+			"detachTabRetryUi",
+			"attachTabRetryUi",
+			"resetTabRetryUi",
+			"restoreTabEscape",
+			"getTabRetryState",
+			"retryStateKey",
+			"getMarkdownThemeWithSettings",
+		]) {
+			hostRecord[name] = (prototype as unknown as Record<string, unknown>)[name];
+		}
+		Object.defineProperty(host, "session", { get: () => slots.active.session });
+
+		const call = (name: string, ...args: unknown[]) =>
+			(hostRecord[name] as (...a: unknown[]) => unknown).call(host, ...args);
+
+		(hostRecord.setupTabListeners as (slot: typeof slotA) => void).call(host, slotA);
+		(hostRecord.setupTabListeners as (slot: typeof slotB) => void).call(host, slotB);
+
+		// Tab A streams in the foreground and owns the editor working bar.
+		sessionA.isStreaming = true;
+		call("showWorkingStatusIndicator");
+		expect(host.activeStatusIndicator?.kind).toBe("working");
+		expect(host.activeStatusSession).toBe(sessionA);
+		expect(editor.indicator).toBe(host.activeStatusIndicator);
+
+		// Switching to idle tab B clears A's bar instead of leaving it running.
+		await call("switchTab", slotB.id);
+		expect(host.activeStatusIndicator?.kind).not.toBe("working");
+		expect(editor.indicator).toBeUndefined();
+		expect(host.activeStatusSession).toBeUndefined();
+
+		// A finishes in the background: nothing resurrects the bar.
+		await sessionA.fire({ type: "agent_end", messages: [], willRetry: false });
+		sessionA.isStreaming = false;
+		await sessionA.fire({ type: "agent_settled", aborted: false });
+		expect(host.activeStatusIndicator?.kind).not.toBe("working");
+
+		// A starts again in the background; switching to it shows its bar.
+		sessionA.isStreaming = true;
+		await call("switchTab", slotA.id);
+		expect(host.activeStatusIndicator?.kind).toBe("working");
+		expect(host.activeStatusSession).toBe(sessionA);
+
+		// B ending and settling while A owns the bar must not clear A's indicator.
+		sessionB.isStreaming = true;
+		await sessionB.fire({ type: "agent_end", messages: [], willRetry: false });
+		sessionB.isStreaming = false;
+		await sessionB.fire({ type: "agent_settled", aborted: false });
+		expect(host.activeStatusIndicator?.kind).toBe("working");
+
+		// agent_end arrives while AgentSession is still processing its turn boundary.
+		await sessionA.fire({ type: "agent_end", messages: [], willRetry: false });
+		expect(host.activeStatusIndicator?.kind).not.toBe("working");
+		await call("switchTab", slotB.id);
+		await call("switchTab", slotA.id);
+		expect(host.activeStatusIndicator?.kind).toBe("working");
+
+		sessionA.isStreaming = false;
+		await sessionA.fire({ type: "agent_settled", aborted: false });
+		expect(host.activeStatusIndicator?.kind).not.toBe("working");
+		expect(editor.indicator).toBeUndefined();
+		expect(host.activeStatusSession).toBeUndefined();
+	});
+});
+
+describe("InteractiveMode compaction and btw indicators across tabs", () => {
+	beforeEach(() => initTheme("dark"));
+
+	type FakeTabSession = {
+		isStreaming: boolean;
+		isCompacting: boolean;
+		thinkingLevel: string;
+		agent: { state: { streamingMessage: undefined; pendingToolCalls: Set<string> } };
+		sessionManager: { getSessionName: () => undefined };
+		listeners: Set<(event: AgentSessionEvent) => Promise<void>>;
+		subscribe: (listener: (event: AgentSessionEvent) => Promise<void>) => () => void;
+		fire: (event: AgentSessionEvent) => Promise<void>;
+	};
+	function fakeTabSession(): FakeTabSession {
+		const session: FakeTabSession = {
+			isStreaming: false,
+			isCompacting: false,
+			thinkingLevel: "off",
+			agent: { state: { streamingMessage: undefined, pendingToolCalls: new Set<string>() } },
+			sessionManager: { getSessionName: () => undefined },
+			listeners: new Set(),
+			subscribe: (listener) => {
+				session.listeners.add(listener);
+				return () => session.listeners.delete(listener);
+			},
+			fire: async (event) => {
+				for (const listener of session.listeners) await listener(event);
+			},
+		};
+		return session;
+	}
+
+	function tabStatusHost(sessionA: FakeTabSession, sessionB: FakeTabSession) {
+		const slotA = { id: "tab-1", name: "Tab 1", session: sessionA, runtime: { isSessionEnding: false } };
+		const slotB = { id: "tab-2", name: "Tab 2", session: sessionB, runtime: { isSessionEnding: false } };
+		const slots = { active: slotA };
+		const editor = {
+			indicator: undefined as unknown,
+			btwIndicator: undefined as unknown,
+			embedWorkingStatus: true,
+			borderColor: undefined,
+			setWorkingStatusIndicator(indicator: unknown) {
+				this.indicator = indicator;
+			},
+			setBtwStatusIndicator(indicator: unknown) {
+				this.btwIndicator = indicator;
+			},
+			getText: () => "",
+			setText: () => {},
+			addToHistory: () => {},
+		};
+		const host = {
+			btw: undefined as unknown,
+			btwBySession: new Map(),
+			retryUiByTab: new Map(),
+			compactionQueues: new Map(),
+			pendingTools: new Map(),
+			pendingBashComponents: [] as never[],
+			chatContainer: new Container(),
+			loadedResourcesContainer: new Container(),
+			pendingMessagesContainer: new Container(),
+			statusContainer: new Container(),
+			activeStatusIndicator: undefined as { kind: string; render: (width: number) => string[] } | undefined,
+			activeStatusSession: undefined as unknown,
+			isInitialized: true,
+			footer: { invalidate: () => {} },
+			activeWorkingIndicatorEmbedded: false,
+			workingVisible: true,
+			workingMessage: undefined,
+			defaultWorkingMessage: "Working",
+			workingIndicatorOptions: undefined,
+			isBashMode: false,
+			isShuttingDown: false,
+			isRestoringTabs: false,
+			unsubscribe: undefined as (() => void) | undefined,
+			tabSelection: undefined as unknown,
+			streamingComponent: undefined as unknown,
+			streamingMessage: undefined as unknown,
+			toolContract: undefined,
+			subagentUi: undefined,
+			commandPalette: undefined,
+			reloadBox: undefined,
+			editorContainer: new Container(),
+			defaultEditor: editor,
+			editor,
+			programStatus: { reset: () => {}, handleEvent: () => {} },
+			settingsManager: { getCodeBlockIndent: () => "  ", getShowTerminalProgress: () => false },
+			ui: { requestRender: () => {}, showOverlay: vi.fn(() => ({ hide: vi.fn() })), terminal: { rows: 24 } },
+			options: {},
+			tabManager: {
+				getActiveTab: () => slots.active,
+				getActiveSession: () => slots.active.session,
+				getAllTabs: () => [slotA, slotB],
+				switchTab: async (id: string) => {
+					const next = id === slotA.id ? slotA : slotB;
+					if (next === slots.active) return false;
+					slots.active = next;
+					return true;
+				},
+			},
+			applyRuntimeSettings: () => {},
+			bindCurrentSessionExtensions: async () => {},
+			renderInitialMessages: () => {},
+			updateAvailableProviderCount: async () => {},
+			updateEditorBorderColor: () => {},
+			updateTerminalTitle: () => {},
+			refreshTabBar: () => {},
+			saveTabState: () => {},
+			resetExtensionUI: () => {},
+			flushCompactionQueue: async () => {},
+			getMarkdownTransformers: () => [],
+			showWarning: () => {},
+			showStatus: () => {},
+			showError: () => {},
+			updatePendingMessagesDisplay: () => {},
+			hideThinkingBlock: false,
+			hiddenThinkingLabel: "Thinking",
+			outputPad: 1,
+		};
+		const hostRecord = host as unknown as Record<string, unknown>;
+		for (const name of [
+			"switchTab",
+			"rebindCurrentSession",
+			"renderCurrentSessionState",
+			"createStreamingComponent",
+			"subscribeToAgent",
+			"setupTabListeners",
+			"configureTabRuntime",
+			"handleEvent",
+			"showCompactionStatusIndicator",
+			"showWorkingStatusIndicator",
+			"showStatusIndicator",
+			"clearStatusIndicator",
+			"setEditorWorkingStatusIndicator",
+			"cancelBtw",
+			"detachBtw",
+			"attachBtw",
+			"clearBtwStatus",
+			"setBtwStatusIndicator",
+			"handleBtwCommand",
+			"runBtw",
+			"isBtwCurrent",
+			"showBtwAnswer",
+			"detachTabRetryUi",
+			"attachTabRetryUi",
+			"resetTabRetryUi",
+			"restoreTabEscape",
+			"getTabRetryState",
+			"retryStateKey",
+			"getMarkdownThemeWithSettings",
+		]) {
+			hostRecord[name] = (prototype as unknown as Record<string, unknown>)[name];
+		}
+		Object.defineProperty(host, "session", { get: () => slots.active.session });
+		Object.defineProperty(host, "sessionManager", { get: () => slots.active.session.sessionManager });
+		const call = (name: string, ...args: unknown[]) =>
+			(hostRecord[name] as (...a: unknown[]) => unknown).call(host, ...args);
+		return { host, hostRecord, slots, slotA, slotB, editor, call };
+	}
+
+	it("restores each tab's compaction reason ahead of its still-active turn", async () => {
+		const sessionA = fakeTabSession();
+		const sessionB = fakeTabSession();
+		const { host, slotA, slotB, call } = tabStatusHost(sessionA, sessionB);
+		call("setupTabListeners", slotA);
+		call("setupTabListeners", slotB);
+		call("subscribeToAgent");
+		const status = () => host.activeStatusIndicator?.render(100).join("\n");
+		sessionA.isStreaming = true;
+		await sessionA.fire({ type: "turn_start" });
+		sessionA.isCompacting = true;
+		await sessionA.fire({ type: "compaction_start", reason: "overflow" });
+		expect(status()).toContain("overflow");
+
+		// B starts compaction in the background while A still owns the foreground bar.
+		sessionB.isStreaming = true;
+		sessionB.isCompacting = true;
+		await sessionB.fire({ type: "compaction_start", reason: "threshold" });
+		expect(status()).toContain("overflow");
+		await call("switchTab", slotB.id);
+		expect(host.activeStatusSession).toBe(sessionB);
+		expect(status()).toContain("Auto-compacting");
+		expect(status()).not.toContain("overflow");
+		await call("switchTab", slotA.id);
+		expect(host.activeStatusSession).toBe(sessionA);
+		expect(status()).toContain("overflow");
+
+		sessionB.isCompacting = false;
+		await sessionB.fire({
+			type: "compaction_end",
+			reason: "threshold",
+			result: undefined,
+			aborted: true,
+			willRetry: false,
+		});
+		expect(status()).toContain("overflow");
+		sessionA.isCompacting = false;
+		await sessionA.fire({
+			type: "compaction_end",
+			reason: "overflow",
+			result: undefined,
+			aborted: true,
+			willRetry: false,
+		});
+		expect(host.activeStatusIndicator).toBeUndefined();
+	});
+
+	it.each(["same branch", "different branch", "invalidated"])(
+		"restores a parked /btw only on its original session and branch: %s",
+		async (outcome) => {
+			const sessionA = fakeTabSession() as FakeTabSession & {
+				askBtw: (text: string, options: { signal: AbortSignal }) => Promise<string>;
+				sessionManager: { getLeafId: () => string; getBranch: () => Array<{ id: string }> };
+			};
+			let resolveAsk: (answer: string) => void = () => {};
+			let leafId = "leaf-1";
+			sessionA.sessionManager = {
+				getSessionName: () => undefined,
+				getLeafId: () => leafId,
+				getBranch: () => [{ id: leafId }],
+			};
+			sessionA.askBtw = () =>
+				new Promise<string>((resolve) => {
+					resolveAsk = resolve;
+				});
+			const sessionB = fakeTabSession();
+			const { host, slotA, slotB, editor, call } = tabStatusHost(sessionA, sessionB);
+
+			expect(call("handleBtwCommand", "/btw what is this?")).toBe(true);
+			const request = host.btwBySession.get(sessionA) as {
+				controller: AbortController;
+				answer?: string;
+			};
+			expect(request).toBeDefined();
+			expect(editor.btwIndicator).toBeDefined();
+
+			await call("switchTab", slotB.id);
+			expect(editor.btwIndicator).toBeUndefined();
+			expect(request.controller.signal.aborted).toBe(false);
+
+			if (outcome === "invalidated") {
+				const setBeforeSessionInvalidate = vi.fn<(invalidate: () => void) => void>();
+				call(
+					"configureTabRuntime",
+					{
+						session: sessionA,
+						setBeforeSessionInvalidate,
+						setSessionFileReservation: () => {},
+						setRebindSession: () => {},
+					},
+					slotA.id,
+				);
+				setBeforeSessionInvalidate.mock.calls[0][0]();
+				expect(request.controller.signal.aborted).toBe(true);
+				expect(host.btwBySession.has(sessionA)).toBe(false);
+			}
+
+			resolveAsk("the answer");
+			await vi.waitFor(() => expect(request.answer).toBe("the answer"));
+			if (outcome === "different branch") leafId = "leaf-2";
+			await call("switchTab", slotA.id);
+			if (outcome === "same branch") {
+				expect(host.btw).toBe(request);
+				expect(host.ui.showOverlay).toHaveBeenCalledTimes(1);
+				call("cancelBtw");
+			} else {
+				expect(host.ui.showOverlay).not.toHaveBeenCalled();
+				expect(host.btw).toBeUndefined();
+			}
+			expect(request.controller.signal.aborted).toBe(true);
+			expect(host.btwBySession.has(sessionA)).toBe(false);
+		},
+	);
 });

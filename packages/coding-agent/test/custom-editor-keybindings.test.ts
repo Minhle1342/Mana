@@ -1,4 +1,4 @@
-import { setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
+import { setKeybindings, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultEditorTheme } from "../../tui/test/test-themes.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
@@ -6,6 +6,7 @@ import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
 import { WorkingStatusIndicator } from "../src/modes/interactive/components/status-indicator.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { createInteractiveTuiReference } from "../src/modes/interactive/tui-renderer.ts";
 
 afterEach(() => {
 	setKeybindings(new KeybindingsManager());
@@ -100,6 +101,37 @@ describe("CustomEditor selection page keybindings", () => {
 });
 
 describe("CustomEditor copy-selection keybinding", () => {
+	it.each([true, false])("uses fullscreen copy-on-select (%s) when a prompt drag ends", async (copyOnSelect) => {
+		const terminal = new VirtualTerminal(20, 6);
+		const copySelection = vi.fn(async () => true);
+		const ui = new TuiAltScreen(terminal, undefined, undefined, { copyOnSelect, copySelection });
+		const editor = new CustomEditor(
+			createInteractiveTuiReference(() => ui),
+			defaultEditorTheme,
+			new KeybindingsManager(),
+		);
+		editor.setText("hello world");
+		ui.addChild(editor);
+		ui.start();
+		try {
+			await terminal.waitForRender();
+			terminal.sendInput("\x1b[<0;1;2M");
+			terminal.sendInput("\x1b[<32;6;2M");
+			expect(copySelection).not.toHaveBeenCalled();
+
+			terminal.sendInput("\x1b[<3;6;2m");
+			expect(copySelection.mock.calls).toEqual(copyOnSelect ? [["hello"]] : []);
+			expect(editor.getSelectionText()).toBe("hello");
+			expect(editor.getText()).toBe("hello world");
+
+			terminal.sendInput("\x1b[<0;1;2M");
+			terminal.sendInput("\x1b[<0;1;2m");
+			expect(copySelection).toHaveBeenCalledTimes(copyOnSelect ? 1 : 0);
+		} finally {
+			ui.stop();
+		}
+	});
+
 	function createEditor(): CustomEditor {
 		const keybindings = new KeybindingsManager();
 		setKeybindings(keybindings);

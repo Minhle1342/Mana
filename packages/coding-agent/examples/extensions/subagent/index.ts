@@ -22,6 +22,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
 import {
 	CONFIG_DIR_NAME,
+	createSubagentWorkspace,
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
 	type ExtensionAPI,
@@ -33,8 +34,12 @@ import {
 	type SubagentViewPublisher,
 	type SubagentViewState,
 	type SubagentViewTool,
+	type SubagentWorkspace,
+	subagentWorkspaceEnv,
 	truncateHead,
+	validateSubagentOwnership,
 	withFileMutationQueue,
+	workspaceTask,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -194,6 +199,20 @@ interface SingleResult {
 	errorMessage?: string;
 	terminationSignal?: NodeJS.Signals;
 	step?: number;
+	workspace?: SubagentWorkspace;
+}
+
+function workspaceContent(results: readonly SingleResult[]) {
+	return results.flatMap(({ agent, step, workspace }) =>
+		workspace
+			? [
+					{
+						type: "text" as const,
+						text: `Retained workspace: ${JSON.stringify({ agent, step, ...workspace })}`,
+					},
+				]
+			: [],
+	);
 }
 
 interface SubagentDetails {
@@ -206,9 +225,8 @@ function getFinalOutput(messages: Message[]): string {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const msg = messages[i];
 		if (msg.role === "assistant") {
-			for (const part of msg.content) {
-				if (part.type === "text") return part.text;
-			}
+			const parts = msg.content.filter((part) => part.type === "text");
+			if (parts.length > 0) return parts.map((part) => part.text).join("\n");
 		}
 	}
 	return "";
@@ -308,14 +326,10 @@ async function mapWithConcurrencyLimit<TIn, TOut>(
 	return results;
 }
 
-async function writePromptToTempFile(agentName: string, prompt: string): Promise<{ dir: string; filePath: string }> {
-	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-"));
-	const safeName = agentName.replace(/[^\w.-]+/g, "_");
-	const filePath = path.join(tmpDir, `prompt-${safeName}.md`);
+async function writePromptToTempFile(filePath: string, prompt: string): Promise<void> {
 	await withFileMutationQueue(filePath, async () => {
 		await fs.promises.writeFile(filePath, prompt, { encoding: "utf-8", mode: 0o600 });
 	});
-	return { dir: tmpDir, filePath };
 }
 
 function getPiInvocation(args: string[]): { command: string; args: string[] } {
@@ -398,19 +412,37 @@ async function runSingleAgent(
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 	view: SubagentViewPublisher | undefined,
+	ownedFiles: readonly string[] | undefined,
+	publishIsolated: (cwd: string) => SubagentViewPublisher | undefined,
 ): Promise<SingleResult> {
 	if (signal?.aborted) {
-		view?.update({ state: "aborted", detail: "Subagent was aborted before starting" });
+		(view ?? publishIsolated(resolvedAgent.cwd))?.update({
+			state: "aborted",
+			detail: "Subagent was aborted before starting",
+		});
 		return createUnstartedResult(agentName, task, step, "aborted", "Subagent was aborted before starting");
 	}
 
-	const effectiveCwd = resolvedAgent.cwd;
 	const agent = resolvedAgent.agent;
 	if (!agent) {
 		const available = resolvedAgent.available.map((candidate) => `"${candidate.name}"`).join(", ") || "none";
 		const detail = `Unknown agent: "${agentName}". Available agents: ${available}.`;
-		view?.update({ state: "failed", detail });
+		(view ?? publishIsolated(resolvedAgent.cwd))?.update({ state: "failed", detail });
 		return createUnstartedResult(agentName, task, step, "failed", detail);
+	}
+
+	let workspace: SubagentWorkspace | undefined;
+	if (ownedFiles) {
+		try {
+			const { root, cwd, baseCommit } = await createSubagentWorkspace(resolvedAgent.cwd, ownedFiles, signal);
+			workspace = { root, cwd, baseCommit, ownedFiles };
+		} catch (error) {
+			const detail = String(error);
+			const status = signal?.aborted ? "aborted" : "failed";
+			publishIsolated(resolvedAgent.cwd)?.update({ state: status, detail });
+			return createUnstartedResult(agentName, task, step, status, detail);
+		}
+		view = publishIsolated(workspace.cwd);
 	}
 
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
@@ -422,8 +454,6 @@ async function runSingleAgent(
 	}
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
 
-	let tmpPromptDir: string | null = null;
-	let tmpPromptPath: string | null = null;
 	const currentResult: SingleResult = {
 		agent: agentName,
 		agentSource: agent.source,
@@ -435,6 +465,7 @@ async function runSingleAgent(
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 		model,
 		step,
+		...(workspace && { workspace }),
 	};
 
 	const emitUpdate = () => {
@@ -461,13 +492,20 @@ async function runSingleAgent(
 			tools: viewTools,
 		});
 
+	let tmpDir: string | undefined;
 	try {
+		tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-"));
 		if (agent.systemPrompt.trim()) {
-			const tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
-			tmpPromptDir = tmp.dir;
-			tmpPromptPath = tmp.filePath;
-			args.push("--append-system-prompt", tmpPromptPath);
+			const safeName = agent.name.replace(/[^\w.-]+/g, "_");
+			const promptPath = path.join(tmpDir, `prompt-${safeName}.md`);
+			await writePromptToTempFile(promptPath, agent.systemPrompt);
+			args.push("--append-system-prompt", promptPath);
 		}
+
+		// @file avoids the OS command-line size limit without the trimming Pi applies to stdin.
+		const taskPath = path.join(tmpDir, "task.md");
+		await writePromptToTempFile(taskPath, `Task: ${workspace ? workspaceTask(task, workspace) : task}`);
+		args.push(`@${taskPath}`);
 
 		if (signal?.aborted) {
 			currentResult.status = "aborted";
@@ -476,7 +514,6 @@ async function runSingleAgent(
 			return currentResult;
 		}
 
-		args.push(`Task: ${task}`);
 		emitUpdate();
 		// Running is published only here, once the process is actually dispatched.
 		publish();
@@ -658,7 +695,8 @@ async function runSingleAgent(
 
 			try {
 				proc = spawn(invocation.command, invocation.args, {
-					cwd: effectiveCwd,
+					cwd: workspace?.cwd ?? resolvedAgent.cwd,
+					env: workspace ? subagentWorkspaceEnv() : undefined,
 					shell: false,
 					stdio: ["ignore", "pipe", "pipe"],
 				});
@@ -671,8 +709,8 @@ async function runSingleAgent(
 				return;
 			}
 
-			proc.stdout?.on("data", (data) => {
-				buffer += data.toString();
+			proc.stdout?.setEncoding("utf8").on("data", (data) => {
+				buffer += data;
 				const lines = buffer.split("\n");
 				buffer = lines.pop() || "";
 				for (const line of lines) processLine(line);
@@ -717,38 +755,50 @@ async function runSingleAgent(
 		} else if (currentResult.stopReason === "error") {
 			currentResult.status = "failed";
 		} else {
-			currentResult.status = "completed";
+			const answer = currentResult.messages.findLast((message) => message.role === "assistant");
+			if (
+				(answer?.stopReason === "stop" || answer?.stopReason === "length") &&
+				!answer.content.some((part) => part.type === "toolCall") &&
+				answer.content.some((part) => part.type === "text" && part.text.trim())
+			) {
+				currentResult.status = "completed";
+			} else {
+				currentResult.status = "failed";
+				currentResult.errorMessage ||= "Subagent exited without a completed assistant answer";
+			}
 		}
 		publish();
 		return currentResult;
+	} catch (error) {
+		if (!workspace) throw error;
+		currentResult.status = "failed";
+		currentResult.errorMessage = String(error);
+		publish();
+		return currentResult;
 	} finally {
-		if (tmpPromptPath) {
-			try {
-				fs.unlinkSync(tmpPromptPath);
-			} catch {
-				/* ignore */
-			}
-		}
-		if (tmpPromptDir) {
-			try {
-				fs.rmdirSync(tmpPromptDir);
-			} catch {
-				/* ignore */
-			}
-		}
+		if (tmpDir) await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 	}
 }
+
+const OwnedFiles = Type.Optional(
+	Type.Array(Type.String(), {
+		minItems: 1,
+		description: "Literal repository-root-relative files (use /); opts into a retained private Git worktree",
+	}),
+);
 
 const TaskItem = Type.Object({
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task to delegate to the agent" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
+	ownedFiles: OwnedFiles,
 });
 
 const ChainItem = Type.Object({
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task with optional {previous} placeholder for prior output" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
+	ownedFiles: OwnedFiles,
 });
 
 const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
@@ -766,6 +816,7 @@ const SubagentParams = Type.Object({
 		Type.Boolean({ description: "Prompt before running project-local agents. Default: true.", default: true }),
 	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
+	ownedFiles: OwnedFiles,
 });
 
 export default function (pi: ExtensionAPI) {
@@ -791,15 +842,6 @@ export default function (pi: ExtensionAPI) {
 		parameters: SubagentParams,
 
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
-			const agentScope: AgentScope = params.agentScope ?? "user";
-			const dispatchDefaults: DispatchDefaults = {
-				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
-				thinkingLevel: ctx.thinkingLevel,
-			};
-			const discovery = discoverAgents(ctx.cwd, agentScope);
-			const agents = discovery.agents;
-			const confirmProjectAgents = params.confirmProjectAgents ?? true;
-
 			const hasChain = (params.chain?.length ?? 0) > 0;
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
 			const hasSingle = Boolean(params.agent && params.task);
@@ -812,6 +854,25 @@ export default function (pi: ExtensionAPI) {
 					results,
 					isError: forceError || results.some(isFailedResult),
 				});
+
+			const workspaceMode = hasChain ? "chain" : hasTasks ? "parallel" : "single";
+			if (params.ownedFiles !== undefined && (hasChain || hasTasks)) {
+				return {
+					content: [
+						{ type: "text", text: "Specify ownedFiles per item in tasks or chain, not at the top level." },
+					],
+					details: makeDetails(workspaceMode, true)([]),
+				};
+			}
+
+			const agentScope: AgentScope = params.agentScope ?? "user";
+			const dispatchDefaults: DispatchDefaults = {
+				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+				thinkingLevel: ctx.thinkingLevel,
+			};
+			const discovery = discoverAgents(ctx.cwd, agentScope);
+			const agents = discovery.agents;
+			const confirmProjectAgents = params.confirmProjectAgents ?? true;
 
 			if (modeCount !== 1) {
 				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
@@ -869,6 +930,13 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 
+			try {
+				if (hasChain) for (const step of params.chain ?? []) validateSubagentOwnership([step]);
+				else validateSubagentOwnership(hasTasks ? (params.tasks ?? []) : [params]);
+			} catch (error) {
+				return { content: [{ type: "text", text: String(error) }], details: makeDetails(workspaceMode, true)([]) };
+			}
+
 			// Views are published only after admission: a rejected mode, group or trust check leaves no handle.
 			const publishView = (slot: string, name: string, cwd: string, model?: string) =>
 				pi.registerSubagentView({ key: `${toolCallId}#${slot}`, group: toolCallId, name, cwd, model });
@@ -876,18 +944,15 @@ export default function (pi: ExtensionAPI) {
 			if (params.chain && params.chain.length > 0) {
 				const results: SingleResult[] = [];
 				let previousOutput = "";
+				const chainView = (index: number, name: string, cwd: string) =>
+					publishView(`step-${index}`, name, cwd, resolvedChain[index].agent?.model ?? dispatchDefaults.model);
 				const chainViews = params.chain.map((step, index) =>
-					publishView(
-						`step-${index}`,
-						step.agent,
-						resolvedChain[index].cwd,
-						resolvedChain[index].agent?.model ?? dispatchDefaults.model,
-					),
+					step.ownedFiles ? undefined : chainView(index, step.agent, resolvedChain[index].cwd),
 				);
 
 				for (let i = 0; i < params.chain.length; i++) {
 					const step = params.chain[i];
-					const taskWithContext = step.task.replace(/\{previous\}/g, previousOutput);
+					const taskWithContext = step.task.replace(/\{previous\}/g, () => previousOutput);
 
 					// Create update callback that includes all previous results
 					const chainUpdate: OnUpdateCallback | undefined = onUpdate
@@ -914,6 +979,8 @@ export default function (pi: ExtensionAPI) {
 						chainUpdate,
 						makeDetails("chain"),
 						chainViews[i],
+						step.ownedFiles,
+						(cwd) => chainView(i, step.agent, cwd),
 					);
 					results.push(result);
 
@@ -921,7 +988,7 @@ export default function (pi: ExtensionAPI) {
 					if (isError) {
 						// Steps after a failure never dispatch, so they must not stay pending forever.
 						for (const skipped of chainViews.slice(i + 1))
-							skipped.update({ state: "aborted", detail: "skipped" });
+							skipped?.update({ state: "aborted", detail: "skipped" });
 						const errorMsg = getResultOutput(result);
 						return {
 							content: [
@@ -929,6 +996,7 @@ export default function (pi: ExtensionAPI) {
 									type: "text",
 									text: truncateModelOutput(`Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}`),
 								},
+								...workspaceContent(results),
 							],
 							details: makeDetails("chain")(results),
 						};
@@ -941,6 +1009,7 @@ export default function (pi: ExtensionAPI) {
 							type: "text",
 							text: truncateModelOutput(getFinalOutput(results[results.length - 1].messages) || "(no output)"),
 						},
+						...workspaceContent(results),
 					],
 					details: makeDetails("chain")(results),
 				};
@@ -962,13 +1031,10 @@ export default function (pi: ExtensionAPI) {
 				const allResults: SingleResult[] = new Array(params.tasks.length);
 
 				// Admission is complete, so every declared slot gets a stable view keyed by its position.
+				const parallelView = (index: number, name: string, cwd: string) =>
+					publishView(`task-${index}`, name, cwd, resolvedTasks[index].agent?.model ?? dispatchDefaults.model);
 				const parallelViews = params.tasks.map((task, index) =>
-					publishView(
-						`task-${index}`,
-						task.agent,
-						resolvedTasks[index].cwd,
-						resolvedTasks[index].agent?.model ?? dispatchDefaults.model,
-					),
+					task.ownedFiles ? undefined : parallelView(index, task.agent, resolvedTasks[index].cwd),
 				);
 
 				// Initialize placeholder results
@@ -1019,6 +1085,8 @@ export default function (pi: ExtensionAPI) {
 						},
 						makeDetails("parallel"),
 						parallelViews[index],
+						t.ownedFiles,
+						(cwd) => parallelView(index, t.agent, cwd),
 					);
 					allResults[index] = result;
 					emitParallelUpdate();
@@ -1040,18 +1108,20 @@ export default function (pi: ExtensionAPI) {
 							type: "text",
 							text: `Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`,
 						},
+						...workspaceContent(results),
 					],
 					details: makeDetails("parallel")(results),
 				};
 			}
 
 			if (params.agent && params.task && resolvedSingle) {
-				const singleView = publishView(
-					"0",
-					params.agent,
-					resolvedSingle.cwd,
-					resolvedSingle.agent?.model ?? dispatchDefaults.model,
-				);
+				const singleView = (cwd: string) =>
+					publishView(
+						"0",
+						resolvedSingle.agent?.name ?? params.agent ?? "",
+						cwd,
+						resolvedSingle.agent?.model ?? dispatchDefaults.model,
+					);
 				const result = await runSingleAgent(
 					dispatchDefaults,
 					resolvedSingle,
@@ -1061,6 +1131,8 @@ export default function (pi: ExtensionAPI) {
 					signal,
 					onUpdate,
 					makeDetails("single"),
+					params.ownedFiles ? undefined : singleView(resolvedSingle.cwd),
+					params.ownedFiles,
 					singleView,
 				);
 				const isError = isFailedResult(result);
@@ -1072,6 +1144,7 @@ export default function (pi: ExtensionAPI) {
 								type: "text",
 								text: truncateModelOutput(`Agent ${result.stopReason || result.status}: ${errorMsg}`),
 							},
+							...workspaceContent([result]),
 						],
 						details: makeDetails("single")([result]),
 					};
@@ -1082,6 +1155,7 @@ export default function (pi: ExtensionAPI) {
 							type: "text",
 							text: truncateModelOutput(getFinalOutput(result.messages) || "(no output)"),
 						},
+						...workspaceContent([result]),
 					],
 					details: makeDetails("single")([result]),
 				};
@@ -1367,7 +1441,7 @@ export default function (pi: ExtensionAPI) {
 					? `${successCount + failCount}/${details.results.length} done, ${running} running, ${pending} pending`
 					: `${successCount}/${details.results.length} tasks`;
 
-				if (expanded && !isRunning) {
+				if (expanded) {
 					const container = new Container();
 					container.addChild(
 						new Text(
@@ -1425,7 +1499,7 @@ export default function (pi: ExtensionAPI) {
 					return container;
 				}
 
-				// Collapsed view (or still running)
+				// Collapsed view
 				let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`;
 				for (const r of details.results) {
 					const rIcon = resultIcon(r);

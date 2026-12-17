@@ -1015,7 +1015,7 @@ Many models support thinking/reasoning capabilities where they can show their in
 ```typescript
 // Many models across providers support thinking/reasoning
 const model = models.getModel('anthropic', 'claude-sonnet-4-5')!;
-// or models.getModel('openai', 'gpt-5-mini');
+// or models.getModel('openai', 'gpt-5.4-mini');
 // or models.getModel('google', 'gemini-2.5-flash');
 // or models.getModel('xai', 'grok-4.7');
 
@@ -1050,8 +1050,8 @@ for (const block of response.content) {
 ```typescript
 import { hasApi } from '@earendil-works/pi-ai';
 
-// OpenAI Reasoning (o1, o3, gpt-5)
-const openaiModel = models.getModel('openai', 'gpt-5-mini')!;
+// OpenAI Reasoning (GPT-5.4 mini)
+const openaiModel = models.getModel('openai', 'gpt-5.4-mini')!;
 if (hasApi(openaiModel, 'openai-responses')) {
   await models.complete(openaiModel, context, {
     reasoningEffort: 'medium',
@@ -1608,7 +1608,7 @@ context.messages.push({ role: 'user', content: 'What is 25 * 18?', timestamp: Da
 context.messages.push(await models.completeSimple(claude, context, { reasoning: 'medium' }));
 
 // Switch to GPT-5 - it sees Claude's answer, but not Claude's thinking
-const gpt5 = models.getModel('openai', 'gpt-5-mini')!;
+const gpt5 = models.getModel('openai', 'gpt-5.4-mini')!;
 context.messages.push({ role: 'user', content: 'Is that calculation correct?', timestamp: Date.now() });
 context.messages.push(await models.complete(gpt5, context));
 

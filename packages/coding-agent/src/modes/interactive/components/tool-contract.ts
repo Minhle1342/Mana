@@ -98,6 +98,14 @@ export class ToolContract {
 		if (this.updateRunning()) this.changed();
 	}
 
+	/** Restore live state on a card already rebuilt from the transcript. */
+	resumeRunning(id: string): void {
+		const call = this.calls.get(id);
+		if (!call) return;
+		call.component.markExecutionStarted();
+		this.startRunning(id, call.name);
+	}
+
 	endRunning(id: string): void {
 		if (this.runningCalls.delete(id) && this.updateRunning()) this.changed();
 	}
@@ -176,7 +184,11 @@ export class ToolContract {
 			counts.set(name, (counts.get(name) ?? 0) + 1);
 		}
 		if (!this.runningComponent) {
-			this.runningComponent = new ToolRunningComponent(this.outputPad);
+			this.runningComponent = new ToolRunningComponent(this.outputPad, {
+				name: "subagent",
+				toggle: () => this.toggleGroup(this.turn, "subagent"),
+				isExpanded: () => this.openGroups.get(this.turn)?.has("subagent") ?? false,
+			});
 			this.container.addChild(this.runningComponent);
 		}
 		this.runningComponent.setCounts([...counts].map(([name, count]) => ({ name, count })));

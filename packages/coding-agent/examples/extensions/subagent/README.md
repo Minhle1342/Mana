@@ -96,6 +96,28 @@ Use a chain: first have scout find the read tool, then have planner suggest impr
 | Parallel | `{ tasks: [...] }` | Multiple agents run concurrently (max 8, 4 concurrent) |
 | Chain | `{ chain: [...] }` | Sequential with `{previous}` placeholder |
 
+## Private Git Worktrees
+
+Set `ownedFiles` on the single request or on individual `tasks` or `chain` entries, for example
+`{ "agent": "worker", "task": "Fix the parser", "ownedFiles": ["src/parser.ts"] }`.
+Use literal repository-root-relative paths with `/` separators. The list must not be empty.
+Concurrent peers cannot claim the same path or ancestors of one another, even with different case.
+The assignment is included in the child prompt. This is cooperative ownership, not a sandbox
+or a lock across independent tool calls. Omit it to keep the usual working directory.
+
+After agent discovery and trust checks, each opted-in child gets its own detached checkout of
+committed `HEAD` outside the parent checkout. The parent index, dirty and untracked files are not
+copied. A nested `cwd` must exist in the new checkout. Isolated processes do not inherit parent
+`GIT_*` variables. A chain can assign a file again in a later step: only answer text is passed
+through `{previous}`, not working-tree changes. No work is merged automatically.
+
+Results include the retained workspace root, base commit, assigned files and actual child cwd
+separately from the answer. Cancellation and failure retain work too. After an interruption, use
+`git worktree list` from the source repository to locate checkouts. Review status and commits, save
+uncommitted, untracked and ignored work, and rescue detached commits with a branch (for example
+`git -C "<workspace-root>" branch rescue/parser HEAD`). After preserving your work and settling the
+child, remove the worktree with `git worktree remove "<workspace-root>"` without force.
+
 ## Output Display
 
 **Collapsed view** (default):
@@ -132,7 +154,7 @@ next to the children of the built-in Durable `agents` tool:
 - The read-only screen shows the child's committed messages, its streamed answer text while it is still answering,
   and its tool calls with live progress. Opening or scrolling a screen never starts a process and never sends a
   model request.
-- Chain steps that never dispatch after a failure are shown as `aborted` with `skipped` instead of staying pending.
+- Isolated rows appear when their checkout is ready, or when setup fails. Other chain steps that never dispatch after a failure are shown as `aborted` with `skipped` instead of staying pending.
 - Views are in memory only: they disappear when the parent task's final successful answer settles, on reload, and
   on session disposal. They are not rebuilt from old tool cards. Cancellation, output caps, trust checks and the
   tool results the model sees are unchanged.

@@ -1,13 +1,21 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels, type FauxResponseStep } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import {
+	type FauxResponseFactory,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxText,
+} from "@earendil-works/pi-ai/providers/faux";
 import { Check } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CONFIG_DIR_NAME } from "../src/config.ts";
 import { createDurableAgentsTool } from "../src/core/durable/index.ts";
 import { DurableAgentManager } from "../src/core/durable/manager.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
+import { subagentWorkspaceEnv } from "../src/core/subagent-workspace.ts";
 import { wrapToolDefinition } from "../src/core/tools/tool-definition-wrapper.ts";
 
 let directory: string;
@@ -20,13 +28,14 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	await Promise.all(hosts.splice(0).map((created) => created.close()));
 	rmSync(directory, { recursive: true, force: true });
 });
 
 function createTool(responses: FauxResponseStep[] = []) {
 	const models = createModels();
-	const faux = fauxProvider();
+	const faux = fauxProvider({ models: [{ id: "faux-1" }, { id: "vendor/nested:variant" }] });
 	models.setProvider(faux.provider);
 	faux.setResponses(responses);
 	const sessionManager = SessionManager.inMemory(directory);
@@ -45,7 +54,66 @@ function resultText(content: readonly { type: string; text?: string }[]): string
 	return content[0]?.text ?? "";
 }
 
+function writeProfile(file: string, frontmatter: string, body = "Read carefully."): string {
+	const dir = join(directory, "agents");
+	mkdirSync(dir, { recursive: true });
+	const path = join(dir, `${file}.md`);
+	writeFileSync(path, `---\n${frontmatter}\n---\n${body}\n`);
+	return path;
+}
+
+function initWorkspaceRepo(directory: string): string {
+	const repo = join(directory, "repo");
+	mkdirSync(repo);
+	const git = (args: string[]) => execFileSync("git", args, { cwd: repo, env: subagentWorkspaceEnv() });
+	git(["init", "-q"]);
+	git(["config", "core.hooksPath", join(directory, "no-hooks")]);
+	git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base"]);
+	for (const key of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(key, directory);
+	return repo;
+}
+
 describe("the agents tool", () => {
+	it("reports distinct run and spawn worktrees and reuses both receipts", async () => {
+		const cwd = initWorkspaceRepo(directory);
+		const tool = wrapToolDefinition(
+			createTool([fauxAssistantMessage([fauxText("foreground")]), fauxAssistantMessage([fauxText("background")])]),
+		);
+		const agent = { name: "worker", task: "change a file", cwd, ownedFiles: ["owned.txt"] };
+		const run = async () =>
+			JSON.parse(resultText((await tool.execute("run", { action: "run", agents: [agent] })).content));
+		const spawn = async () =>
+			JSON.parse(resultText((await tool.execute("spawn", { action: "spawn", agents: [agent] })).content));
+		const [foreground] = await run();
+		const [background] = await spawn();
+		expect(foreground).toMatchObject({ status: "answered", workspace: { ownedFiles: ["owned.txt"] } });
+		expect(background).toMatchObject({ id: expect.any(String), workspace: { ownedFiles: ["owned.txt"] } });
+		expect(background.workspace.root).not.toBe(foreground.workspace.root);
+		expect(await run()).toEqual([foreground]);
+		expect(await spawn()).toEqual([background]);
+		const status = await tool.execute("status", { action: "status" });
+		expect(JSON.parse(resultText(status.content))).toMatchObject([background]);
+		expect(readdirSync(directory).filter((entry) => entry.startsWith("pi-subagent-worktree-"))).toHaveLength(2);
+	});
+
+	it("rejects concurrent conflicts and inherited Git overrides without provisioning", async () => {
+		const cwd = initWorkspaceRepo(directory);
+		const tool = wrapToolDefinition(createTool());
+		const worker = { name: "worker", task: "work", cwd, ownedFiles: ["owned.txt"] };
+		for (const action of ["run", "spawn"]) {
+			await expect(
+				tool.execute(action, {
+					action,
+					agents: [worker, { ...worker, name: "other", ownedFiles: ["OWNED.TXT"] }],
+				}),
+			).rejects.toThrow("Overlapping owned file");
+		}
+		vi.stubEnv("GIT_WORK_TREE", cwd);
+		await expect(tool.execute("unsafe", { action: "spawn", agents: [worker] })).rejects.toThrow(
+			"Unset GIT_WORK_TREE",
+		);
+		expect(readdirSync(directory).filter((entry) => entry.startsWith("pi-subagent-worktree-"))).toEqual([]);
+	});
 	it("uses an object declaration and rejects missing action arguments before opening storage", async () => {
 		const definition = createTool();
 		expect(definition.parameters).toMatchObject({ type: "object" });
@@ -109,6 +177,106 @@ describe("the agents tool", () => {
 		]);
 		expect(updates.length).toBeGreaterThan(0);
 		for (const update of updates) expect(update).toMatch(/^(reader|writer): answered/);
+	});
+
+	it("runs named profiles, snapshots nested model ids, and lets requests narrow tools", async () => {
+		const path = writeProfile(
+			"review-file",
+			"name: reviewer\ndescription: Review code\nmodel: faux/vendor/nested:variant\ntools: read, grep, find, ls, bash",
+		);
+		const capture = vi.fn<FauxResponseFactory>(() => fauxAssistantMessage([fauxText("done")]));
+		const tool = wrapToolDefinition(createTool([capture, capture, capture]));
+		const params = {
+			action: "run",
+			agents: [
+				{ name: "reviewer", task: "not profiled" },
+				{ name: "reader", task: "review code", profile: "reviewer", tools: ["read"] },
+				{
+					name: "second-reader",
+					task: "review with overrides",
+					profile: "reviewer",
+					instructions: "Use explicit instructions.",
+					model: { provider: "faux", modelId: "faux-1" },
+					tools: [],
+				},
+			],
+		};
+		expect(Check(tool.parameters, params)).toBe(true);
+		const result = await tool.execute("profile-run", params);
+		expect(JSON.parse(resultText(result.content))).toEqual(
+			params.agents.map(({ name }) => ({ name, status: "answered", answer: "done" })),
+		);
+		const callFor = (task: string) => {
+			const call = capture.mock.calls.find(([context]) =>
+				context.messages.some((message) => message.role === "user" && message.content === task),
+			);
+			expect(call).toBeDefined();
+			const [context, , , model] = call!;
+			const system = context.messages.filter((message) => message.role === "system");
+			return {
+				model: model.id,
+				prompt: JSON.stringify(system),
+				tools: system.flatMap((message) => message.toolsAdded ?? []).map(({ name }) => name),
+			};
+		};
+		expect(callFor("not profiled")).toMatchObject({
+			model: "faux-1",
+			tools: expect.arrayContaining(["write", "bash"]),
+		});
+		expect(callFor("not profiled").prompt).not.toContain("Read carefully.");
+		expect(callFor("review code")).toMatchObject({
+			model: "vendor/nested:variant",
+			prompt: expect.stringContaining("Read carefully."),
+			tools: ["read"],
+		});
+		expect(callFor("review with overrides")).toMatchObject({
+			model: "faux-1",
+			prompt: expect.stringContaining("Use explicit instructions."),
+			tools: [],
+		});
+		rmSync(path);
+		expect(resultText((await tool.execute("profile-run", params)).content)).toBe(resultText(result.content));
+		expect(capture).toHaveBeenCalledTimes(3);
+	});
+
+	it.each([
+		["missing", undefined, "Agent profile missing not found"],
+		["bad-yaml", "name: bad-yaml\ndescription: [", "Invalid agent profile bad-yaml"],
+		["bad-tools", "name: bad-tools\ndescription: Test\ntools: [read, 42]", "tools must be a list of nonempty names"],
+		["unsupported", "name: unsupported\ndescription: Test\ntools: [read, grep]", "unknown Durable tool: grep"],
+		[
+			"unknown-model",
+			"name: unknown-model\ndescription: Test\nmodel: faux/does-not-exist",
+			"unknown or ambiguous model",
+		],
+		["narrow", "name: narrow\ndescription: Test\ntools: [read]", "does not allow tool: write"],
+	])("rejects a %s profile before starting the group", async (profile, frontmatter, error) => {
+		if (frontmatter !== undefined) writeProfile(profile, frontmatter);
+		const tool = wrapToolDefinition(createTool());
+		await expect(
+			tool.execute("invalid-profile", {
+				action: "spawn",
+				agents: [
+					{ name: "sibling", task: "work" },
+					{ name: "reader", task: "work", profile, ...(profile === "narrow" && { tools: ["write"] }) },
+				],
+			}),
+		).rejects.toThrow(error);
+		expect(await host.activeTask()).toBeUndefined();
+	});
+
+	it("does not discover profiles in a child's working directory or its project configuration", async () => {
+		const cwd = join(directory, "project");
+		const projectAgents = join(cwd, CONFIG_DIR_NAME, "agents");
+		mkdirSync(projectAgents, { recursive: true });
+		writeFileSync(join(projectAgents, "reader.md"), "---\nname: reader\ndescription: Project profile\n---\nRead.\n");
+		const tool = wrapToolDefinition(createTool());
+		await expect(
+			tool.execute("project-profile", {
+				action: "run",
+				agents: [{ name: "child", task: "work", profile: "reader", cwd }],
+			}),
+		).rejects.toThrow("Agent profile reader not found");
 	});
 
 	it("spawns through the tool without waiting for answers", async () => {

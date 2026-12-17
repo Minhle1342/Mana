@@ -7,14 +7,25 @@
 - Pasted clipboard images now appear as compact `[Image #n]` markers in the prompt editor instead of the full temp file path; the marker expands to the path on submit.
 - Added a built-in `/init` prompt template that inspects the repository and generates project instructions for future coding agents; it batches reads through codemode when that tool is active.
 - Added a selectable startup background theme (`backgroundTheme` in `/settings`): switch between the current perspective-grid scene and a colorful sunset-over-sea scene; the choice applies immediately and persists.
+- The interactive UI now streams the compaction summary while `/compact` or auto-compaction is running.
+- Added optional user Markdown profiles to Durable `agents` run and spawn requests. Children keep their resolved settings across recovery.
+- Added optional `ownedFiles` to Durable and example Process subagents. Opted-in children run in retained detached Git worktrees, and concurrent batches reject overlapping file claims.
 
 ### Changed
 
 - When `Alt+G` backgrounds a shell command, the tool result asks the agent to continue the current task with steps that can run while the command is still in progress.
+- Dragging to select text in the fullscreen prompt editor copies it on mouse release when `fullscreenCopyOnSelect` is enabled.
+- In Contract tools mode, clicking `Using subagent…` opens live details without expanding other tools.
+- `/agents` previews the selected subagent's status and metadata beside the list, or below it on narrow terminals.
 
 ### Fixed
 
-- Fixed automatic tab naming when an extension replaces the system prompt or a model omits the title tag. Untitled tabs fall back to a short label derived from the starting message.
+- Fixed automatic tab naming when an extension replaces the system prompt or a model omits the title tag. Untitled tabs fall back to a short label derived from the starting message, using the typed command instead of its expanded template and the text of a custom message instead of its type.
+- Fixed codemode scripts that declare `const` or `let` named `tools` or `console` failing with `SyntaxError: invalid redefinition of parameter name` before they ran ([#11878](https://github.com/earendil-works/pi/pull/11878) by [@arajkumar](https://github.com/arajkumar))
+- Fixed switching between session tabs while a tab is streaming dropping its in-flight message and pending tool rows from view, which made the still-running task look interrupted. The streaming state is now re-mounted when a tab becomes active again, and the process-global HTTP dispatcher is no longer replaced on every tab switch when the idle timeout is unchanged. The editor working indicator is now tracked per session tab, so a tab finishing in the background no longer leaves a stale "Working" bar on the editor. The same per-tab tracking now covers the compaction and branch-summary bars, and a `/btw` question is parked per tab across switches instead of being aborted.
+- Fixed the command palette clearing the editor draft when opening selectors such as `/model` and `/thinking`.
+- Fixed the subagent example losing text blocks, rewriting dollar sequences in chains, exceeding command-line limits on large tasks, and reporting success without an answer.
+- Fixed late stop and archive requests overwriting completed Durable child results.
 
 ## [1.6.1] - 2026-12-08
 

@@ -2,7 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { CONTEXT_NOTE_PREFIX, CONTEXT_NOTE_SUFFIX } from "../../src/core/messages.ts";
+import { CONTEXT_NOTE_PREFIX, CONTEXT_NOTE_SUFFIX, stripContextNoteFrame } from "../../src/core/messages.ts";
 import {
 	createHarness,
 	getAssistantTexts,
@@ -82,6 +82,11 @@ describe("AgentSession context notes", () => {
 		expect(note).toContain("use the existing table name");
 		expect(note).toContain("not a new request");
 		expect(note).toContain("Do not cancel or replace the original task");
+	});
+
+	it("strips the frame for display, keeping only the note", () => {
+		expect(stripContextNoteFrame(framed("use the existing table name"))).toBe("use the existing table name");
+		expect(stripContextNoteFrame("plain prompt")).toBe("plain prompt");
 	});
 
 	it("delivers the context note after the in-flight tool result", async () => {

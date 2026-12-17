@@ -70,10 +70,7 @@ describe("builtin providers", () => {
 			expect(list.length).toBeGreaterThan(0);
 			expect(list.every((m) => m.provider === provider.id)).toBe(true);
 		}
-		expect(getBuiltinModel("radius", "balanced")).toMatchObject({
-			api: "pi-messages",
-			provider: "radius",
-		});
+		expect(models.getModels("radius")).toContainEqual(expect.objectContaining({ api: "pi-messages" }));
 	});
 
 	it("returns empty results for unknown provider ids", () => {
@@ -178,6 +175,7 @@ describe("builtin providers", () => {
 			["openai", "gpt-5.4"],
 			["openai", "gpt-5.5"],
 			["openai", "gpt-6-astra"],
+			["openai", "gpt-6.3-astra"],
 			["openai-codex", "gpt-5.6-sol"],
 			["anthropic", "claude-opus-5"],
 			["opencode", "gpt-5.4"],
@@ -190,7 +188,6 @@ describe("builtin providers", () => {
 			["github-copilot", "gpt-6.1-terra"],
 			["github-copilot", "claude-opus-5.5"],
 			["github-copilot", "claude-opus-4.8"],
-			["github-copilot", "kimi-k3"],
 			["deepseek", "deepseek-v4-pro"],
 			["openrouter", "openai/gpt-5.6-terra"],
 		] as const;
@@ -247,7 +244,7 @@ describe("builtin providers", () => {
 		expect(models.getModel("anthropic", "claude-opus-5")?.compat).toMatchObject({
 			supportsMidConvoToolChanges: true,
 		});
-		// Kimi-style tool-bearing system messages survive Moonshot and OpenCode but not Copilot.
+		// Kimi-style tool-bearing system messages survive Moonshot and OpenCode.
 		for (const provider of ["moonshotai", "moonshotai-cn", "opencode", "opencode-go"] as const) {
 			expect(models.getModel(provider, "kimi-k3")?.compat, provider).toMatchObject({
 				supportsMidConvoToolAdditions: true,
@@ -260,7 +257,9 @@ describe("builtin providers", () => {
 				);
 			}
 		}
-		expect(models.getModel("github-copilot", "kimi-k3")?.compat).not.toHaveProperty("supportsMidConvoToolAdditions");
+		expect(models.getModel("github-copilot", "gemini-4-carbon")?.compat).not.toHaveProperty(
+			"supportsMidConvoToolAdditions",
+		);
 		expect(models.getModel("openrouter", "openai/gpt-5.6-terra")?.compat).not.toHaveProperty(
 			"supportsMidConvoToolAdditions",
 		);

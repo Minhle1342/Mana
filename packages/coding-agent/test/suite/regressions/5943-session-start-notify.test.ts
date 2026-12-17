@@ -41,6 +41,8 @@ type LoadedResourcesContext = {
 type RebindContext = {
 	session: AgentSession;
 	cancelBtw: () => void;
+	detachBtw: () => void;
+	attachBtw: (session: AgentSession) => void;
 	unsubscribe?: () => void;
 	applyRuntimeSettings: () => void;
 	programStatus: { reset(): void };
@@ -260,6 +262,8 @@ describe("regression #5943: session_start transient UI", () => {
 			const context: RebindContext = {
 				session: harness.session,
 				cancelBtw: () => {},
+				detachBtw: () => {},
+				attachBtw: () => {},
 				applyRuntimeSettings: () => events.push("apply"),
 				programStatus: { reset: () => {} },
 				renderCurrentSessionState: () => events.push("render"),
@@ -304,6 +308,8 @@ describe("regression #5943: session_start transient UI", () => {
 			const context: RebindContext = {
 				session: harness.session,
 				cancelBtw: () => {},
+				detachBtw: () => {},
+				attachBtw: () => {},
 				applyRuntimeSettings: () => {},
 				programStatus: { reset: () => {} },
 				renderCurrentSessionState: () => events.push("render"),
@@ -359,6 +365,8 @@ describe("regression #5943: session_start transient UI", () => {
 			const context: RebindContext = {
 				session: harness.session,
 				cancelBtw: () => {},
+				detachBtw: () => {},
+				attachBtw: () => {},
 				applyRuntimeSettings: () => {},
 				programStatus: { reset: () => {} },
 				renderCurrentSessionState: () => events.push("render"),

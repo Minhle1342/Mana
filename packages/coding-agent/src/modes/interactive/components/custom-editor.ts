@@ -1,4 +1,13 @@
-import { Editor, type EditorOptions, type EditorTheme, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	Editor,
+	type EditorOptions,
+	type EditorTheme,
+	type TUI,
+	TuiAltScreen,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import type { AppKeybinding, KeybindingsManager } from "../../../core/keybindings.ts";
 import { copyToClipboard } from "../../../utils/clipboard.ts";
 import type { StatusIndicator } from "./status-indicator.ts";
@@ -15,6 +24,7 @@ export class CustomEditor extends Editor {
 	private keybindings: KeybindingsManager;
 	private workingStatusIndicator: StatusIndicator | undefined;
 	private btwStatusIndicator: StatusIndicator | undefined;
+	private draggedSelection = false;
 	public readonly embedWorkingStatus: boolean;
 	public actionHandlers: Map<AppKeybinding, () => void> = new Map();
 
@@ -106,6 +116,20 @@ export class CustomEditor extends Editor {
 	 */
 	onAction(action: AppKeybinding, handler: () => void): void {
 		this.actionHandlers.set(action, handler);
+	}
+
+	override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		const result = super.handleMouse(event);
+		if (event.type === "press") this.draggedSelection = false;
+		if (event.type === "drag" && event.button === "left" && result?.handled) this.draggedSelection = true;
+		if (event.type === "release" && (event.button === "left" || event.button === "none")) {
+			if (this.draggedSelection && this.tui instanceof TuiAltScreen && this.tui.getCopyOnSelect()) {
+				const text = this.getSelectionText();
+				if (text) void this.tui.copyTextToClipboard(text);
+			}
+			this.draggedSelection = false;
+		}
+		return result;
 	}
 
 	handleInput(data: string): void {

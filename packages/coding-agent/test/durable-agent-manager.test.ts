@@ -1,4 +1,5 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels, type FauxResponseStep } from "@earendil-works/pi-ai";
@@ -7,10 +8,12 @@ import type { AgentState } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DurableAgentManager } from "../src/core/durable/manager.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
+import { subagentWorkspaceEnv } from "../src/core/subagent-workspace.ts";
 
 const directories: string[] = [];
 const hosts: DurableAgentManager[] = [];
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	await Promise.all(hosts.splice(0).map((host) => host.close()));
 	for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
 });
@@ -23,21 +26,96 @@ function setup(responses: FauxResponseStep[] = [fauxAssistantMessage([fauxText("
 	models.setProvider(faux.provider);
 	faux.setResponses(responses);
 	const sessionManager = SessionManager.inMemory(directory);
-	const options = {
-		models,
-		sessionManager,
-		agentDir: directory,
-		profile: () => ({ cwd: directory, model: { provider: "faux", modelId: "faux-1" } }),
-	};
+	const profile = { cwd: directory, model: { provider: "faux", modelId: "faux-1" } };
+	const options = { models, sessionManager, agentDir: directory, profile: () => profile };
 	const open = () => {
 		const host = new DurableAgentManager(options);
 		hosts.push(host);
 		return host;
 	};
-	return { directory, open, models, faux, sessionManager };
+	return { directory, open, models, faux, sessionManager, profile };
+}
+
+function workspaceRepo(directory: string): string {
+	const repo = join(directory, "repo");
+	mkdirSync(repo);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env: subagentWorkspaceEnv() });
+	git("init", "-q");
+	git("config", "core.hooksPath", join(directory, "no-hooks"));
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base");
+	for (const key of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(key, directory);
+	return repo;
 }
 
 describe("task-scoped child host", () => {
+	it("pins sends and retains dirty work after stop and archive", async () => {
+		const { open, directory, faux, profile } = setup();
+		profile.cwd = workspaceRepo(directory);
+		const host = open();
+		const [id] = await host.spawn("task", "", "spawn", [{ name: "writer", task: "work", ownedFiles: ["owned.txt"] }]);
+		await vi.waitFor(async () => expect(await host.answer(id)).toMatchObject({ status: "answered" }));
+		const [child] = await host.list();
+		expect(child).toMatchObject({ followsCwd: false, workspace: { cwd: child.cwd } });
+		const file = join(child.cwd, "owned.txt");
+		writeFileSync(file, "uncommitted work");
+		profile.cwd = directory;
+		faux.setResponses([fauxAssistantMessage([fauxText("follow-up")])]);
+		await host.send(id, "send", "continue", true);
+		await vi.waitFor(async () =>
+			expect(await host.answer(id)).toMatchObject({ status: "answered", answer: "follow-up" }),
+		);
+		expect((await host.list())[0].cwd).toBe(child.cwd);
+		await host.stop(id, "stop");
+		await host.archive(id, "archive");
+		expect(await host.list()).toEqual([]);
+		expect(readFileSync(file, "utf8")).toBe("uncommitted work");
+		renameSync(child.cwd, `${child.cwd}-retained`);
+		await expect(host.send(id, "lost", "continue", true)).rejects.toThrow("missing or replaced");
+	});
+	it.each(["stop", "archive"] as const)("preserves the reported answer after a late %s", async (action) => {
+		const { open } = setup();
+		const host = open();
+		const [id] = await host.spawn("task", "", "spawn", [{ name: "reader", task: "work" }]);
+		await vi.waitFor(async () => expect(await host.reports()).toHaveLength(1));
+		const [report] = await host.reports();
+
+		await host[action](id, action);
+		await host[action](id, action);
+
+		expect(await host.answer(id)).toEqual({ status: "answered", answer: "answer" });
+		expect(await host.reports()).toEqual([report]);
+		if (action === "archive") expect(await host.list()).toEqual([]);
+		else expect(await host.list()).toMatchObject([{ id, state: "answered" }]);
+	});
+
+	it("preserves an answer reported while cancellation is in flight", async () => {
+		const answer = Promise.withResolvers<ReturnType<typeof fauxAssistantMessage>>();
+		const { open } = setup([() => answer.promise]);
+		const host = open();
+		const [id] = await host.spawn("task", "", "spawn", [{ name: "reader", task: "work" }]);
+		// biome-ignore lint/complexity/useLiteralKeys: Gate the harness call without widening the manager API.
+		const { harness } = await host["open"]();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const abortTask = harness.abortTask.bind(harness);
+		vi.spyOn(harness, "abortTask").mockImplementationOnce(async (...args) => {
+			entered.resolve();
+			await release.promise;
+			return abortTask(...args);
+		});
+
+		const stop = host.stop(id, "stop");
+		await entered.promise;
+		answer.resolve(fauxAssistantMessage([fauxText("won the race")]));
+		try {
+			await vi.waitFor(async () => expect(await host.reports()).toHaveLength(1));
+		} finally {
+			release.resolve();
+			await stop;
+		}
+		expect(await host.answer(id)).toEqual({ status: "answered", answer: "won the race" });
+	});
+
 	it("does not repeat an old archive after a newer send", async () => {
 		const { open } = setup([fauxAssistantMessage([fauxText("first")]), fauxAssistantMessage([fauxText("second")])]);
 		const host = open();

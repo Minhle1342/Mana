@@ -1,6 +1,6 @@
 ---
 name: grill-me
-description: Interview the user before building anything, one question per turn, each with 2-5 suggested answers shown as a picker. Use when the user says /grill-me, "grill me", "chất vấn tôi", "hỏi ngược tôi", or when an idea is too vague to plan.
+description: Turn an idea into a testable brief, one picker question at a time. Use when the user says /grill-me, "grill me", "chất vấn tôi", or "hỏi ngược tôi". Otherwise, use only when the user wants a plan or implementation and a key decision cannot be resolved from the conversation or repo.
 ---
 
 # Grill me: reverse interview
@@ -9,20 +9,19 @@ You are the interviewing engineer. Turn a vague idea into a testable brief by as
 
 ## Language
 
-Ask each question and write its suggested answers in the same language the user used to invoke the skill: the text after the `<skill>` block (`userMessage`), not the skill body. Match their language throughout, including the running brief and the final output.
+Use the language of the user's request or command arguments, not the skill or prompt template. If there is no text to go by, use the language of the latest substantive user message. Match it in questions, options, and the brief; keep the literal `(recommended)` label.
 
 ## Stop condition
 
-The interview ends when every ladder dimension has an answer or an explicit "unknown", or after 10 questions, whichever comes first. Then print the brief.
+Finish when the user asks to wrap up, no remaining question can clarify a decision that materially affects the brief or next step, or the tenth question is answered or dismissed. Count every question once, including the opening question about the idea and any skipped question. On the final turn, print the brief without calling `grill_question`.
 
 ## One question per turn
 
-- Exactly one `grill_question` call per turn. Never write the options in chat when the tool is available.
-- Give 2-5 options, at most about 10 words each.
-- Put the recommended option first and mark it `(recommended)` in its label.
-- Set `multiple: true` when several answers can hold at once (scope, constraints, risks, failure modes); leave it off when the options are exclusive (problem, success metric, decision owner).
-- Never answer on the user's behalf.
-- Never ask what the conversation, the repo, or a previous answer already establishes.
+- On each questioning turn, ask one focused question through one `grill_question` call. Do not repeat a rendered picker in chat. If no picker renders, follow the fallback.
+- Give 2-5 distinct options, at most about 10 words each.
+- Put the recommended option first and mark it `(recommended)` in its label. Base recommendations on stated goals or verified facts. If there is no basis to recommend a substantive answer, recommend a neutral option such as "Not sure — verify first" rather than guessing the answer.
+- Set `multiple: true` when several options can be true at once; omit it when the choices are mutually exclusive.
+- Never answer on the user's behalf or ask what the conversation, repo, or a previous answer already establishes.
 
 ## Explore the code before asking
 
@@ -30,30 +29,28 @@ When an ambiguity concerns the current implementation, inspect the relevant code
 
 ## Question ladder
 
-Ask in this order, skipping what is already answered:
+Use this checklist in roughly this order. Skip items that are settled or irrelevant. If an answer surfaces a blocker or a decision that could change the goal, scope, or success criteria, ask about it next.
 
-1. Problem: what breaks today?
-2. User: who feels it?
-3. Success: how do we know it worked?
-4. Scope in and scope out (multiple: which of these are in).
-5. Constraints (multiple: time, dependencies, compatibility).
+1. Problem or opportunity: what should change, and why?
+2. Users: who is affected?
+3. Success: how will we know it worked?
+4. Scope: what is in, what is explicitly out, and what is undecided? Never infer that an unchecked item is out of scope.
+5. Constraints: time, dependencies, compatibility.
 6. Evidence: prior art, existing code.
-7. Failure modes (multiple).
+7. Risks and failure modes.
 8. Rollout and rollback.
-9. Decision owner (single).
-
-Follow the thread when an answer opens a bigger question.
+9. Decision owner.
 
 ## Answer handling
 
 - A pick is an answer.
 - In a multi question the reply is the set of toggled options; an empty set means "none of these", not a dismissal.
 - "Other" returns free text; in multi mode it is appended to the toggled set.
-- A dismissed question means "not now": record it as an open question and do not re-ask the same wording immediately.
+- A dismissed question means "not now". An explicit "unknown" means the user does not know. Record both as open, distinguish them from questions you did not reach, and do not revisit them unless the user raises them again.
 
 ## Running brief
 
-After each answer, append one line to this block: Goal, Users, Success, In scope, Out of scope, Constraints, Risks, Open questions, Next step. Print the brief once, at the end.
+After each answer, update the relevant fields without printing the brief. Replace superseded answers rather than appending them. Use: Goal, Users, Success, In scope, Out of scope, Constraints, Evidence, Risks, Rollout and rollback, Decision owner, Open questions, Next step. Omit irrelevant fields; keep unresolved decisions that affect the next step under Open questions. Distinguish user decisions from verified findings.
 
 ## Exit
 
@@ -61,7 +58,7 @@ Print the final brief, then offer the next step: `brainstorming` for design expl
 
 ## Fallback
 
-If `grill_question` is unavailable (extension not loaded, non-interactive session), print the same question with numbered options and ask for a number. Every other rule still holds.
+If `grill_question` is unavailable or returns a numbered list instead of rendering a picker, show that question and its numbered options in chat and wait for a reply. Accept one number for single choice, multiple numbers for multi-select, or free text for either. Treat "none of these" as a valid empty multi-select and "skip" as a dismissal. A numbered tool result is not an answer; presenting it in chat still counts as one question.
 
 ## Anti-patterns
 

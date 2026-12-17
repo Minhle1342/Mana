@@ -191,6 +191,23 @@ describe("getSupportedThinkingLevels", () => {
 		expect(getSupportedThinkingLevels(model!)).toEqual(["medium", "high", "xhigh"]);
 	});
 
+	it("uses the official reasoning levels and pricing for OpenAI GPT-6.3 Astra", () => {
+		const model = getModel("openai", "gpt-6.3-astra");
+		expect(getSupportedThinkingLevels(model)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+		expect(model).toMatchObject({
+			contextWindow: 272000,
+			maxTokens: 128000,
+			cost: {
+				input: 8,
+				output: 40,
+				cacheRead: 0.4,
+				cacheWrite: 10,
+				tiers: [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+			},
+			compat: { supportsMidConvoEffort: true, supportsToolSearch: true },
+		});
+	});
+
 	it("includes only medium/high/xhigh for OpenRouter GPT-5.5 Pro", () => {
 		const model = getModel("openrouter", "openai/gpt-5.5-pro");
 		expect(model).toBeDefined();

@@ -4,6 +4,8 @@ import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode
 type RebindContext = {
 	session: object;
 	cancelBtw: () => void;
+	detachBtw: () => void;
+	attachBtw: (session: object) => void;
 	unsubscribe?: () => void;
 	applyRuntimeSettings: () => void;
 	programStatus: { reset(): void };
@@ -42,6 +44,8 @@ describe("overlapping startup and replacement session rebinds", () => {
 		const context: RebindContext = {
 			session: startupSession,
 			cancelBtw: () => {},
+			detachBtw: () => {},
+			attachBtw: () => {},
 			applyRuntimeSettings: () => {},
 			programStatus: { reset: () => {} },
 			renderCurrentSessionState: () => {},

@@ -1,6 +1,10 @@
 import fs from "node:fs";
 
-const task = process.argv.find((arg) => arg.startsWith("Task: "))?.slice(6) ?? "success";
+const taskArg = process.argv.find((arg) => arg.startsWith("@"));
+if (!taskArg) throw new Error("Missing @file task argument");
+const prompt = fs.readFileSync(taskArg.slice(1), "utf8");
+if (!prompt.startsWith("Task: ")) throw new Error("Missing task prefix");
+const task = prompt.slice("Task: ".length);
 const requestedModelIndex = process.argv.indexOf("--model");
 const requestedModel = requestedModelIndex >= 0 ? process.argv[requestedModelIndex + 1] : "fixture-model";
 
@@ -33,7 +37,18 @@ const assistant = (text, options = {}) => ({
 const emit = (event, onWritten) => process.stdout.write(`${JSON.stringify(event)}\n`, onWritten);
 const emitMessage = (message, onWritten) => emit({ type: "message_end", message }, onWritten);
 
-if (task.startsWith("record-argv:")) {	fs.writeFileSync(task.slice("record-argv:".length), JSON.stringify(process.argv));
+if (task.startsWith("workspace:")) {
+	const [command, assignment] = task.split("\n\nThis is a private Git worktree.");
+	const [file] = JSON.parse(assignment.slice(assignment.indexOf("files: ") + "files: ".length, -1));
+	fs.writeFileSync(file, JSON.stringify({
+		cwd: process.cwd(),
+		assignment,
+		gitVariables: Object.keys(process.env).filter((name) => /^GIT_/i.test(name)),
+	}));
+	if (command === "workspace:hold") setInterval(() => {}, 1000);
+	else emitMessage(assistant(command.slice("workspace:".length)));
+} else if (task.startsWith("record-argv:")) {
+	fs.writeFileSync(task.slice("record-argv:".length), JSON.stringify(process.argv));
 	emitMessage(assistant("done"));
 } else if (task.startsWith("record-invocation:")) {
 	fs.writeFileSync(
@@ -43,6 +58,19 @@ if (task.startsWith("record-argv:")) {	fs.writeFileSync(task.slice("record-argv:
 	emitMessage(assistant("done"));
 } else if (task === "plain") {
 	emitMessage(assistant("done"));
+} else if (task === "length") {
+	emitMessage(assistant("partial answer", { stopReason: "length" }));
+} else if (task === "no-answer") {
+	process.stderr.write("startup diagnostic\n");
+} else if (task === "unfinished-tool") {
+	emitMessage(assistant("working", { stopReason: "toolUse", toolCall: true }));
+} else if (task === "multipart") {
+	const message = assistant("first $& $$ $' $` {previous}\r\n");
+	message.content.push({ type: "thinking", thinking: "not part of the answer" });
+	message.content.push({ type: "text", text: '  "quotes" & | < > ^ % ! \u{1D11E}\t ' });
+	emitMessage(message);
+} else if (task.startsWith("echo:")) {
+	emitMessage(assistant(task.slice("echo:".length)));
 } else if (task === "tool-then-final") {
 	emitMessage(assistant("working", { stopReason: "toolUse", toolCall: true }));
 	setTimeout(() => emitMessage(assistant("finished")), 150);
@@ -97,6 +125,7 @@ if (task.startsWith("record-argv:")) {	fs.writeFileSync(task.slice("record-argv:
 			isError: false,
 			timestamp: Date.now(),
 		});
+		emitMessage(assistant("finished"));
 	}, 20);
 } else if (task.startsWith("tool-wait:")) {
 	const releaseFile = task.slice("tool-wait:".length);
@@ -110,12 +139,9 @@ if (task.startsWith("record-argv:")) {	fs.writeFileSync(task.slice("record-argv:
 	process.kill(process.pid, "SIGTERM");
 } else if (task === "error" || task === "model-error") {
 	process.stderr.write("stderr evidence\n");
-	emitMessage(
-		assistant("assistant evidence", {
-			stopReason: "error",
-			errorMessage: "provider evidence",
-		}),
-	);
+	const message = assistant("assistant evidence", { stopReason: "error", errorMessage: "provider evidence" });
+	message.content.push({ type: "text", text: "more assistant evidence" });
+	emitMessage(message);
 	if (task === "error") process.exitCode = 1;
 } else if (task.startsWith("large")) {
 	emitMessage(assistant(`${"x".repeat(60 * 1024)}\n${"line\n".repeat(2100)}`));

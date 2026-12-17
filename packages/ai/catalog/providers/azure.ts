@@ -23,10 +23,19 @@ const CONTEXT_WINDOW_OVERRIDES: Record<string, number> = {
 // https://azure.microsoft.com/en-us/pricing/details/ai-foundry-models/deepseek/
 const DEEPSEEK_V4_PRO_COST: ModelCost = { input: 1.925, output: 3.828, cacheRead: 0.165, cacheWrite: 0 };
 
+// These entries are available directly through OpenAI, with no Azure deployment announced.
+const OPENAI_ONLY_MODEL_IDS = new Set([
+	"gpt-6.3-astra",
+	"gpt-6.3-astra-healthcare",
+	"gpt-6.1-terra-healthcare",
+	"gpt-6-luna-healthcare",
+	"gpt-6.2-astra-law",
+]);
+
 /** OpenAI models as Azure deploys them, including OpenAI's long-context price tier above 272K input tokens. */
 function openAiModels(models: ChatModel[]): ChatModel[] {
 	return models
-		.filter((model) => model.api === "openai-responses")
+		.filter((model) => model.api === "openai-responses" && !OPENAI_ONLY_MODEL_IDS.has(model.id))
 		.map((model) => ({
 			...model,
 			api: "azure-openai-responses",

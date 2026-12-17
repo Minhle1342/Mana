@@ -48,7 +48,7 @@ export class BtwAnswer implements Component {
 		this.viewportLines = Math.max(1, maxLines - CHROME_ROWS);
 		this.scrollOffset = Math.max(0, Math.min(this.scrollOffset, content.length - this.viewportLines));
 
-		const border = theme.fg("border", "─".repeat(innerWidth));
+		const border = theme.fg("borderAccent", "─".repeat(innerWidth));
 		const title = `${theme.fg("accent", "Side answer:")} ${this.question}`;
 		const hint = keyHint("tui.select.cancel", "close");
 		const scroll =

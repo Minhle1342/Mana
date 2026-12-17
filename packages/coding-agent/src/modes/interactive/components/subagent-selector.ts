@@ -1,7 +1,16 @@
-// Navigation among live task children, with no editable fields or mutation controls.
-import { type Component, getKeybindings, truncateToWidth } from "@earendil-works/pi-tui";
+// Navigation and read-only metadata for live task children.
+import { type Component, getKeybindings, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { SubagentViewSummary } from "../../../core/subagent-views.ts";
-import { theme } from "../theme/theme.ts";
+import { stripAnsi } from "../../../utils/ansi.ts";
+import { type ThemeColor, theme } from "../theme/theme.ts";
+
+const states = {
+	pending: ["Pending", "muted"],
+	working: ["Working", "accent"],
+	answered: ["Answered", "success"],
+	failed: ["Failed", "error"],
+	aborted: ["Aborted", "warning"],
+} as const satisfies Record<SubagentViewSummary["state"], readonly [string, ThemeColor]>;
 
 /** Lists eligible child handles; replacing the list removes expired handles immediately. */
 export class SubagentSelector implements Component {
@@ -23,25 +32,66 @@ export class SubagentSelector implements Component {
 	}
 	invalidate(): void {}
 	render(width: number): string[] {
-		// Groups are numbered in first-seen order, so one invocation's slots stay together.
-		const groups = new Map<string, number>();
-		const rows = this.children.map((child, index) => {
-			if (!groups.has(child.group)) groups.set(child.group, groups.size + 1);
-			const detail = child.detail ? `: ${child.detail}` : "";
-			return truncateToWidth(
-				theme.fg(
-					index === this.selected ? "accent" : "text",
-					`${index === this.selected ? ">" : " "} Group ${groups.get(child.group)}: ${child.name} (${child.state}${detail})`,
-				),
-				width,
-			);
-		});
 		const height = Math.max(1, this.height());
-		const visible = Math.max(1, height - 1);
-		const start = Math.max(0, Math.min(this.selected - Math.floor(visible / 2), rows.length - visible));
+		const framed = width >= 4 && height >= 3;
+		// Give up frame padding before shortening the status or its selection marker.
+		const padding = width >= 14 ? " " : "";
+		const innerWidth = framed ? width - 2 - 2 * padding.length : width;
+		const innerHeight = framed ? height - 2 : height;
+		const header = innerHeight > 1 ? [theme.bold("Subagents")] : [];
+		const bodyHeight = innerHeight - header.length;
+		const wide = innerWidth >= 72;
+		const listWidth = wide ? Math.floor(innerWidth * 0.4) : innerWidth;
+
+		// Keep first-seen group numbers even when only part of the list fits on screen.
+		const groups = new Map<string, number>();
+		for (const child of this.children) {
+			if (!groups.has(child.group)) groups.set(child.group, groups.size + 1);
+		}
+		const current = this.children[this.selected];
+		const preview = current && (wide || bodyHeight >= 5) ? previewRows(current, groups.get(current.group)!) : [];
+		const stacked = wide ? [] : preview.slice(0, bodyHeight - 2);
+		const visible = bodyHeight - stacked.length;
+		const start = Math.max(0, Math.min(this.selected - Math.floor(visible / 2), this.children.length - visible));
+		const list = this.children.slice(start, start + visible).map((child, index) => {
+			const selected = start + index === this.selected;
+			const marker = selected ? "> " : "  ";
+			const color = selected ? "accent" : "text";
+			const statusWidth = states[child.state][0].length;
+			const labelWidth = listWidth - statusWidth - " ()".length;
+			const groupPrefix = `${marker}Group ${groups.get(child.group)}: `;
+			const prefix = labelWidth > groupPrefix.length ? groupPrefix : marker;
+			const nameWidth = labelWidth - prefix.length;
+			if (nameWidth < 1) {
+				const compactMarker = listWidth >= statusWidth + marker.length ? marker : marker[0];
+				return `${theme.fg(color, compactMarker)}${truncateToWidth(stateText(child), listWidth - compactMarker.length)}`;
+			}
+			// Strip truncation's resets before applying the row colors.
+			const name = stripAnsi(truncateToWidth(inlineText(child.name), nameWidth, "…"));
+			const detailWidth = nameWidth - visibleWidth(name) - ": ".length;
+			const detail =
+				child.detail && detailWidth > 1
+					? `: ${stripAnsi(truncateToWidth(inlineText(child.detail), detailWidth, "…"))}`
+					: "";
+			return `${theme.fg(color, `${prefix}${name} (`)}${stateText(child)}${theme.fg("text", `${detail})`)}`;
+		});
+		const body =
+			wide && preview.length
+				? Array.from(
+						{ length: Math.min(bodyHeight, Math.max(list.length, preview.length)) },
+						(_, index) =>
+							`${truncateToWidth(list[index] ?? "", listWidth, "…", true)}${theme.fg("border", " │ ")}${preview[index] ?? ""}`,
+					)
+				: [...list, ...stacked];
+		const lines = [...header, ...body];
+		if (!framed) return lines.map((line) => truncateToWidth(line, width));
 		return [
-			...(height > 1 ? [truncateToWidth(theme.bold("Subagents"), width)] : []),
-			...rows.slice(start, start + visible),
+			theme.fg("border", `╭${"─".repeat(width - 2)}╮`),
+			...lines.map(
+				(line) =>
+					`${theme.fg("border", "│")}${padding}${truncateToWidth(line, innerWidth, "…", true)}${padding}${theme.fg("border", "│")}`,
+			),
+			theme.fg("border", `╰${"─".repeat(width - 2)}╯`),
 		];
 	}
 	handleInput(data: string): void {
@@ -55,4 +105,27 @@ export class SubagentSelector implements Component {
 			if (child) this.select(child.id);
 		}
 	}
+}
+
+function previewRows(child: SubagentViewSummary, group: number): string[] {
+	return [
+		theme.bold("Preview"),
+		`${theme.fg("muted", "Name:")} ${inlineText(child.name)}`,
+		`${theme.fg("muted", "Status:")} ${stateText(child)}`,
+		`${theme.fg("muted", "Group:")} ${group}`,
+		`${theme.fg("muted", "Source:")} ${child.source === "durable" ? "Durable" : "Extension"}`,
+		...(child.model ? [`${theme.fg("muted", "Model:")} ${inlineText(child.model)}`] : []),
+		`${theme.fg("muted", "Working directory:")} ${inlineText(child.cwd)}`,
+		...(child.detail ? [`${theme.fg("muted", "Detail:")} ${inlineText(child.detail)}`] : []),
+	];
+}
+
+function stateText(child: SubagentViewSummary): string {
+	const [label, color] = states[child.state];
+	return theme.fg(color, label);
+}
+
+function inlineText(text: string): string {
+	// Metadata from providers and extensions is text, not terminal control input.
+	return stripAnsi(text).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
 }

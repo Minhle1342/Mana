@@ -56,6 +56,55 @@ describe("AgentSession auto-compaction queue resume", () => {
 		}
 	});
 
+	it.each([
+		["manual", "success"],
+		["threshold", "success"],
+		["overflow", "success"],
+		["manual", "cancelled"],
+		["threshold", "length"],
+	] as const)("cleans up %s preview on %s without emitting it on the session event bus", async (reason, outcome) => {
+		settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+		sessionManager.appendMessage({ role: "user", content: "message to compact", timestamp: Date.now() - 1000 });
+		sessionManager.appendMessage(fauxAssistantMessage("assistant response to compact"));
+		session.agent.state.messages = sessionManager.buildSessionContext().messages;
+
+		const summary = fauxAssistantMessage("completed summary");
+		const splitPrefix = "No prior history.\n\n---\n\n**Turn Context (split turn):**\n\n";
+		const stream = createAssistantMessageEventStream();
+		session.agent.streamFunction = () => stream;
+		const events = vi.fn();
+		const preview = vi.fn();
+		session.subscribe(events, preview);
+		const runAutoCompaction = Reflect.get(session, "_runAutoCompaction").bind(session) as (
+			reason: "threshold" | "overflow",
+			willRetry: boolean,
+		) => Promise<boolean>;
+		const result = reason === "manual" ? session.compact() : runAutoCompaction(reason, false);
+		const finished = outcome === "cancelled" ? expect(result).rejects.toThrow() : result;
+		try {
+			stream.push({ type: "text_delta", contentIndex: 0, delta: "partial", partial: summary });
+			await vi.waitFor(() => expect(preview.mock.calls).toEqual([[`${splitPrefix}partial`]]));
+			expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
+		} finally {
+			if (outcome === "cancelled") {
+				session.abortCompaction();
+				stream.push({ type: "error", reason: "aborted", error: { ...summary, stopReason: "aborted" } });
+			} else {
+				const stopReason = outcome === "length" ? "length" : "stop";
+				stream.push({ type: "done", reason: stopReason, message: { ...summary, stopReason } });
+			}
+			await finished;
+		}
+		expect(preview.mock.calls).toEqual([[`${splitPrefix}partial`], [""]]);
+		expect(events.mock.calls.map(([event]) => event.type)).toEqual(["compaction_start", "compaction_end"]);
+		const saved = sessionManager.getBranch().filter((entry) => entry.type === "compaction");
+		if (outcome === "success") {
+			expect(saved).toMatchObject([{ summary: `${splitPrefix}completed summary` }]);
+		} else {
+			expect(saved).toHaveLength(0);
+		}
+	});
+
 	it("should resume after threshold compaction when only agent-level queued messages exist", async () => {
 		settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
 		const model = session.model!;

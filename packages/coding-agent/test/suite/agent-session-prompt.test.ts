@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -11,8 +11,10 @@ import {
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { extractAndStripTabName } from "../../src/core/agent-session.ts";
 import type { BeforeAgentStartEvent, ExtensionAPI, InputEvent } from "../../src/core/extensions/index.ts";
 import type { PromptTemplate } from "../../src/core/prompt-templates.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
 import { createSyntheticSourceInfo } from "../../src/core/source-info.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
@@ -94,6 +96,86 @@ describe("AgentSession prompt characterization", () => {
 		expect(prompts[1]).toBe("Answer briefly.");
 		expect(harness.sessionManager.getSessionName()).toBe(name);
 		expect(harness.eventsOfType("session_info_changed").map((event) => event.name)).toEqual([name]);
+	});
+
+	it("names an unnamed tab from a custom message's content instead of its type", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.session.autoNameFirstTurn = true;
+		harness.setResponses([fauxAssistantMessage("Done")]);
+
+		await harness.session.sendCustomMessage(
+			{ customType: "task-done", content: "Pick up the review", display: true },
+			{ triggerTurn: true },
+		);
+
+		expect(harness.sessionManager.getSessionName()).toBe("Pick up the review");
+	});
+
+	it("names an unnamed tab from a skill block's user message", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.session.autoNameFirstTurn = true;
+		harness.setResponses([fauxAssistantMessage("Done")]);
+
+		await harness.session.prompt(
+			'<skill name="review" location="/virtual/SKILL.md">\nBody\n</skill>\n\nFix the login flow',
+			{ expandPromptTemplates: false },
+		);
+
+		expect(harness.sessionManager.getSessionName()).toBe("Fix the login flow");
+	});
+
+	it("persists a fallback tab name from transformed input", async () => {
+		const sessionDir = mkdtempSync(join(tmpdir(), "pi-suite-title-"));
+		tempDirs.push(sessionDir);
+		const harness = await createHarness({
+			sessionManager: SessionManager.create(sessionDir, sessionDir),
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", () => ({ action: "transform", text: "Fix the login flow" }));
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.session.autoNameFirstTurn = true;
+		harness.setResponses([fauxAssistantMessage("Done")]);
+
+		await harness.session.prompt("Original text");
+
+		const sessionFile = harness.sessionManager.getSessionFile()!;
+		expect(SessionManager.open(sessionFile).getSessionName()).toBe("Fix the login flow");
+	});
+
+	it("names an unnamed tab from the typed command instead of the expanded template", async () => {
+		const template: PromptTemplate = {
+			name: "wr",
+			description: "Wrap template",
+			content: "Wrap it.\n\nAdditional instructions: $ARGUMENTS",
+			filePath: "/virtual/wr.md",
+			sourceInfo: createSyntheticSourceInfo("/virtual/wr.md", {
+				source: "local",
+				scope: "temporary",
+				origin: "top-level",
+			}),
+		};
+		const resourceLoader = {
+			...createTestResourceLoader(),
+			getPrompts: () => ({ prompts: [template], diagnostics: [] }),
+		};
+		const harness = await createHarness({ resourceLoader });
+		harnesses.push(harness);
+		harness.session.autoNameFirstTurn = true;
+		harness.setResponses([fauxAssistantMessage("Done")]);
+
+		await harness.session.prompt("/wr");
+
+		expect(harness.sessionManager.getSessionName()).toBe("/wr");
+	});
+
+	it("cuts a long tab name at a word boundary", () => {
+		const message = fauxAssistantMessage(`<tab_name>${"word ".repeat(20)}</tab_name>`);
+		expect(extractAndStripTabName(message)).toBe(`${"word ".repeat(9)}word`);
 	});
 
 	it("handles a tool call turn and waits for the follow-up LLM response", async () => {

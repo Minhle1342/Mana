@@ -399,6 +399,29 @@ describe("interactive contract mode", () => {
 		expect(grep.render(120)).toEqual([]);
 	});
 
+	it("opens and closes the live subagent card without expanding other tools", async () => {
+		const { mode } = await setup();
+		await mode.handleEvent({ type: "tool_execution_start", toolCallId: "child", toolName: "subagent", args: {} });
+		await mode.handleEvent({ type: "tool_execution_start", toolCallId: "other", toolName: "read", args: {} });
+		await mode.handleEvent({
+			type: "tool_execution_update",
+			toolCallId: "child",
+			toolName: "subagent",
+			args: {},
+			partialResult: { content: [{ type: "text", text: "LIVE_SUBAGENT_OUTPUT" }], details: {} },
+		});
+		const line = "Using subagent, reading a file...";
+		expect(output(mode)).not.toContain("LIVE_SUBAGENT_OUTPUT");
+		clickLine(mode, line);
+		expect(output(mode)).toContain("LIVE_SUBAGENT_OUTPUT");
+		expect(mode.pendingTools.get("other")?.render(120)).toEqual([]);
+		expect(mode.toolOutputExpanded).toBe(false);
+		expect(output(mode)).toContain("Click again to contract!, reading a file...");
+		clickLine(mode, "Click again to contract!");
+		expect(output(mode)).toContain(line);
+		expect(output(mode)).not.toContain("LIVE_SUBAGENT_OUTPUT");
+	});
+
 	it("restores current live progress when contract mode is re-enabled", async () => {
 		const { mode } = await setup();
 		await mode.handleEvent({ type: "tool_execution_start", toolCallId: "first", toolName: "read", args: {} });

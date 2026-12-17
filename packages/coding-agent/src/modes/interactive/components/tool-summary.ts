@@ -8,6 +8,8 @@ import {
 } from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";
 
+export const TOOL_CONTRACT_HINT = "Click again to contract!";
+
 /** A count of top-level calls sharing one tool name. */
 export interface ToolSummaryCount {
 	name: string;
@@ -82,7 +84,7 @@ export class ToolSummaryComponent implements Component {
 			if (expandedTool !== undefined && name !== expandedTool) continue;
 			if (text) text += ", ";
 			const start = visibleWidth(text);
-			text += expandedTool !== undefined ? "Click again to contract!" : toolLabel(name, count, false);
+			text += expandedTool !== undefined ? TOOL_CONTRACT_HINT : toolLabel(name, count, false);
 			this.columns.push({ start: start + this.outputPad, end: visibleWidth(text) + this.outputPad, name });
 		}
 		const available = width - this.outputPad * 2;

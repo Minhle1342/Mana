@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added GPT-6.3 Astra, three new Healthcare configurations, and GPT-6.2 Astra for Law to the OpenAI Responses catalog. Healthcare and Law require eligible OpenAI API access.
+- Added GPT-6.3 Astra (`gpt-6.3-astra`) to the OpenAI Codex catalog.
+
+### Removed
+
+- Removed GPT-5, GPT-5 Mini, GPT-5 Nano, GPT-5 Pro, GPT-5 Chat Latest, o3, and o3 Pro from the OpenAI catalog after their API shutdowns.
+
 ## [1.6.1] - 2026-12-08
 
 ### Changed

@@ -1,5 +1,5 @@
 import { fauxAssistantMessage, fauxText, fauxThinking } from "@earendil-works/pi-ai";
-import { type Component, setKeybindings, type TUI } from "@earendil-works/pi-tui";
+import { type Component, setKeybindings, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { ExtensionUIContext } from "../src/core/extensions/types.ts";
@@ -13,6 +13,7 @@ import { createInteractiveTui, InteractiveMode } from "../src/modes/interactive/
 import { SubagentUi } from "../src/modes/interactive/subagent-ui.ts";
 import type { Theme } from "../src/modes/interactive/theme/theme.ts";
 import { getMarkdownTheme, initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../src/utils/ansi.ts";
 
 beforeAll(() => {
 	initTheme("dark");
@@ -141,6 +142,78 @@ describe("temporary read-only child presentation", () => {
 		expect(selector.render(80).join("\n")).toContain("> Group 1: child-1 (");
 	});
 
+	it("previews real metadata beside the list, or below it on a narrow terminal", () => {
+		const choose = vi.fn();
+		const selector = new SubagentSelector(choose, vi.fn(), () => 14);
+		const worker = {
+			...child("extension/worker", "failed", "接続エラー"),
+			source: "extension" as const,
+			name: "調査担当",
+			cwd: "/workspace/資料",
+			model: "provider/Model-X",
+		};
+		selector.setChildren([child("durable/worker", "working"), worker]);
+		selector.handleInput("\x1b[B");
+		for (const width of [92, 44]) {
+			const lines = selector.render(width);
+			const output = lines.join("\n");
+			expect(lines.every((line) => visibleWidth(line) === width)).toBe(true);
+			expect(lines[0]).toContain(`╭${"─".repeat(width - 2)}╮`);
+			expect(lines.at(-1)).toContain(`╰${"─".repeat(width - 2)}╯`);
+			for (const line of lines.slice(1, -1)) {
+				expect(line.startsWith(theme.fg("border", "│"))).toBe(true);
+				expect(line.endsWith(theme.fg("border", "│"))).toBe(true);
+			}
+			expect(lines.find((line) => line.includes("Preview"))?.match(/│/g)).toHaveLength(width === 92 ? 3 : 2);
+			expect(lines.find((line) => line.includes("Name:"))).toContain(worker.name);
+			expect(output).toContain("Source:");
+			expect(output).toContain("Extension");
+			expect(output).toContain("provider/Model-X");
+			expect(output).toContain("/workspace/資料");
+			expect(output).toContain("接続エラー");
+			expect(output).toContain(theme.fg("error", "Failed"));
+		}
+		expect(choose).not.toHaveBeenCalled();
+
+		// A refresh can reorder the list. The preview and Enter still target the same opaque ID.
+		selector.setChildren([{ ...worker, state: "working", detail: undefined }, child("durable/worker", "answered")]);
+		const refreshed = selector.render(92).join("\n");
+		expect(refreshed).toContain(theme.fg("accent", "Working"));
+		expect(refreshed).not.toContain("接続エラー");
+		selector.handleInput("\r");
+		expect(choose).toHaveBeenCalledWith(worker.id);
+	});
+
+	it("keeps the state and any fitting detail in the list when the preview does not fit", () => {
+		const selector = new SubagentSelector(vi.fn(), vi.fn(), () => 4);
+		selector.setChildren([child("worker", "pending", "Queued")]);
+		const output = selector.render(44).join("\n");
+		expect(output).not.toContain("Preview");
+		expect(output).toContain(theme.fg("muted", "Pending"));
+		expect(output).toContain(": Queued)");
+		expect(selector.render(36).join("\n")).toContain(": Qu…)");
+
+		selector.setChildren([{ ...child("worker", "aborted", "Cancelled"), name: "長い名前".repeat(20) }]);
+		for (const width of [11, 15, 25, 26, 44, 76]) {
+			const lines = selector.render(width);
+			expect(lines.join("\n"), `width ${width}`).toContain(theme.fg("warning", "Aborted"));
+			expect(lines.every((line) => visibleWidth(line) === width)).toBe(true);
+		}
+		expect(selector.render(26).join("\n")).toContain("Group 1: … (");
+	});
+
+	it("moves the visible selection between identical status rows at 11 columns", () => {
+		const choose = vi.fn();
+		const selector = new SubagentSelector(choose, vi.fn(), () => 5);
+		selector.setChildren([child("first", "answered"), child("second", "answered")]);
+		const rows = () => selector.render(11).slice(2, 4).map(stripAnsi);
+		expect(rows()).toEqual(["│>Answered│", "│ Answered│"]);
+		selector.handleInput("\x1b[B");
+		expect(rows()).toEqual(["│ Answered│", "│>Answered│"]);
+		selector.handleInput("\r");
+		expect(choose).toHaveBeenCalledWith("second");
+	});
+
 	it("routes same-named children from both sources to their own transcript", async () => {
 		let component: Component | undefined;
 		const observed: string[] = [];
@@ -185,7 +258,10 @@ describe("temporary read-only child presentation", () => {
 		const opened = view.open();
 		await vi.waitFor(() => expect(component).toBeDefined());
 
+		expect(component!.render(90).join("\n")).toContain("/durable-cwd");
 		component?.handleInput?.("\x1b[B");
+		expect(component!.render(90).join("\n")).toContain("/extension-cwd");
+		expect(observed).toEqual([]);
 		component?.handleInput?.("\r");
 		await vi.waitFor(() => expect(observed).toEqual(["extension/worker"]));
 		const lines = component!.render(60).join("\n");
@@ -290,9 +366,9 @@ describe("temporary read-only child presentation", () => {
 });
 
 describe("the /agents command", () => {
-	it("opens the selector for a working child from the editor submit handler and clears the draft", async () => {
+	it("opens the selector from the editor submit handler without replacing the palette user's draft", async () => {
 		let component: Component | undefined;
-		let editorText = "/agents";
+		let editorText = "unfinished draft";
 		const show: ExtensionUIContext["custom"] = async <T>(
 			factory: (
 				tui: TUI,
@@ -358,7 +434,7 @@ describe("the /agents command", () => {
 
 		await context.defaultEditor.onSubmit?.("  /agents  ");
 
-		expect(editorText).toBe("");
+		expect(editorText).toBe("unfinished draft");
 		await vi.waitFor(() => expect(component).toBeDefined());
 		expect(component!.render(60).join("\n")).toContain("worker");
 		view.dispose();

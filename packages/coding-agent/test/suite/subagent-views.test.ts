@@ -4,17 +4,22 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Component } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import subagentExtension from "../../examples/extensions/subagent/index.ts";
 import { CONFIG_DIR_NAME } from "../../src/config.ts";
+import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import { createDurableSubagentSource } from "../../src/core/durable/view-source.ts";
 import type { ExtensionAPI, ExtensionUIContext } from "../../src/core/extensions/index.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import type { SubagentViewSummary } from "../../src/core/subagent-views.ts";
-import { createInteractiveTui } from "../../src/modes/interactive/interactive-mode.ts";
+import { ContractToolExecutionComponent } from "../../src/modes/interactive/components/contract-tool-execution.ts";
+import { ToolRunningComponent } from "../../src/modes/interactive/components/tool-running.ts";
+import { createInteractiveTui, InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { SubagentUi } from "../../src/modes/interactive/subagent-ui.ts";
 import { getMarkdownTheme, initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../../src/utils/ansi.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
 const FIXTURE = fileURLToPath(new URL("../fixtures/subagent-child.mjs", import.meta.url));
@@ -66,12 +71,10 @@ describe("shared subagent views", () => {
 
 		await withFixtureChild(async () => {
 			const run = harness.session.prompt("delegate").catch(() => {});
-			await vi.waitFor(async () => expect(await harness.session.subagentViews.list()).toHaveLength(1));
-
-			const [child] = await harness.session.subagentViews.list();
-			expect(child.source).toBe("extension");
-			expect(child.name).toBe("worker");
-			expect(child.state).toBe("working");
+			await vi.waitFor(async () => {
+				const views = await harness.session.subagentViews.list();
+				expect(views).toMatchObject([{ source: "extension", name: "worker", state: "working" }]);
+			});
 
 			// The same selector lists both engines; Durable children keep their own identities.
 			const durable = createDurableSubagentSource({
@@ -145,6 +148,88 @@ describe("shared subagent views", () => {
 				await run;
 			}
 		});
+	});
+
+	it("restores a clickable running subagent row from a tool call already saved to the transcript", async () => {
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { contractTools: true },
+			tools: [
+				{
+					name: "subagent",
+					label: "Subagent",
+					description: "Blocked subagent",
+					parameters: Type.Object({}),
+					execute: async () => {
+						await release.promise;
+						return { content: [{ type: "text", text: "CHILD_RESULT" }], details: undefined };
+					},
+				},
+			],
+			initialActiveToolNames: ["subagent"],
+		});
+		harnesses.push(harness);
+		initTheme("dark");
+		const runtime = new AgentSessionRuntime(
+			harness.session,
+			{ agentDir: harness.tempDir, cwd: harness.tempDir } as AgentSessionRuntime["services"],
+			async () => {
+				throw new Error("not creating a session in this test");
+			},
+		);
+		const mode = new InteractiveMode(runtime, { terminal: new VirtualTerminal(100, 24), tuiMode: "regular" });
+		// Exercise chat rendering without starting the terminal or mounting the startup screen.
+		mode["syncStartScreen"] = () => {};
+		const chat = mode["chatContainer"];
+		const output = () => stripAnsi(chat.render(100).join("\n"));
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("subagent", {}, { id: "live-child" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("parent final"),
+		]);
+		// No foreground event subscription until the tab UI is rebuilt.
+		const run = harness.session.prompt("delegate");
+		try {
+			await vi.waitFor(() => expect(harness.session.agent.state.pendingToolCalls.has("live-child")).toBe(true));
+			expect(harness.session.agent.state.streamingMessage).toBeUndefined();
+			expect(harness.eventsOfType("message_end").at(-1)?.message.role).toBe("assistant");
+			mode["renderCurrentSessionState"]();
+			const rows = chat.children.filter((child) => child instanceof ToolRunningComponent);
+			expect(rows).toHaveLength(1);
+			const cards = chat.children.filter((child) => child instanceof ContractToolExecutionComponent);
+			expect(cards).toHaveLength(1);
+			expect(cards[0].render(100)).toEqual([]);
+			expect(rows[0].render(100).join("\n")).toContain("...");
+			expect(
+				rows[0].handleMouse({
+					type: "click",
+					button: "left",
+					x: 2,
+					y: 0,
+					screenX: 2,
+					screenY: 0,
+					width: 100,
+					height: 1,
+					shift: false,
+					alt: false,
+					ctrl: false,
+				}),
+			).toEqual({ handled: true });
+			expect(cards[0].render(100)).not.toEqual([]);
+
+			mode["isInitialized"] = true;
+			mode["subscribeToAgent"]();
+			release.resolve();
+			await run;
+			expect(chat.children.filter((child) => child instanceof ToolRunningComponent)).toHaveLength(0);
+			expect(chat.children.filter((child) => child instanceof ContractToolExecutionComponent)).toEqual(cards);
+			expect(output().match(/CHILD_RESULT/g)).toHaveLength(1);
+			expect(output().match(/parent final/g)).toHaveLength(1);
+		} finally {
+			release.resolve();
+			await run;
+			mode["isInitialized"] = false;
+			mode.stop();
+		}
 	});
 
 	it("expires every task handle after the parent's successful final answer", async () => {

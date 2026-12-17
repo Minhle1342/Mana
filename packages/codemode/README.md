@@ -44,7 +44,9 @@ else console.error(result.error.kind, result.error.message);
 await sandbox.close();
 ```
 
-`code` is the body of an async function: `return` and top-level `await` work. Inside the script, with every sandbox:
+`code` is the body of an async function: `return` and top-level `await` work. `tools` and `console` are read-only globals, not function parameters. A local declaration shadows the built-in; for example, `var tools;` starts as `undefined`. To reassign a local binding that starts with the built-in, use `let tools = globalThis.tools` (likewise for `console`).
+
+Inside the script, with every sandbox:
 
 - `tools.<name>(args)` returns a promise. Arguments and results make a JSON round trip. A tool that throws rejects with an `Error` carrying the same message. Tool names are also exposed as identifiers: characters that are not valid in identifiers become `_` (`toCodemodeIdentifier`), so `my-tool` is `tools.my_tool` as well as `tools["my-tool"]`.
 - `ALL_TOOLS` lists `{ name, description }` for every tool, with `name` as the identifier.

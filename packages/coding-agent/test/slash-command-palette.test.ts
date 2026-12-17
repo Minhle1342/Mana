@@ -1,5 +1,14 @@
-import { type AutocompleteProvider, type Component, setKeybindings } from "@earendil-works/pi-tui";
+import {
+	type AutocompleteProvider,
+	type Component,
+	Container,
+	Editor,
+	setKeybindings,
+	TuiMainScreen,
+} from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import { defaultEditorTheme } from "../../tui/test/test-themes.ts";
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { type PaletteItem, SlashCommandPalette } from "../src/modes/interactive/components/slash-command-palette.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
@@ -133,7 +142,7 @@ describe("InteractiveMode.showSlashCommandPalette", () => {
 		expect(rendered).toContain("Argument");
 		overlay!.onSelect?.("/model anthropic/claude");
 		expect(hidden).toBe(true);
-		expect(setText).toHaveBeenCalledWith("");
+		expect(setText).not.toHaveBeenCalled();
 		expect(onSubmit).toHaveBeenCalledWith("/model anthropic/claude");
 
 		onSubmit.mockClear();
@@ -144,6 +153,57 @@ describe("InteractiveMode.showSlashCommandPalette", () => {
 		expect(insertTextAtCursor).toHaveBeenCalledWith("/btw ");
 		expect(insertTextAtCursor).toHaveBeenCalledWith("/bug ");
 		overlay!.onCancel?.();
+	});
+
+	it.each(["\x1b", "\r"])("restores the untouched draft after closing the thinking selector with %j", async (key) => {
+		initTheme("dark");
+		setKeybindings(new KeybindingsManager());
+		const editor = new Editor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme);
+		const draft = "  first line\nsecond line  ";
+		editor.setText(draft);
+		editor.handleInput("\x1b[D");
+		const cursor = editor.getCursor();
+		const editorContainer = new Container();
+		editorContainer.addChild(editor);
+		let overlay: SlashCommandPalette | undefined;
+		const mode = Object.create(InteractiveMode.prototype) as {
+			setupEditorSubmitHandler: () => void;
+			showSlashCommandPalette: () => Promise<void>;
+		};
+		const selectThinkingLevel = vi.fn();
+		Object.defineProperties(mode, {
+			session: { value: { thinkingLevel: "low", getAvailableThinkingLevels: () => ["low", "high"] } },
+			settingsManager: { value: { getDefaultThinkingLevel: () => "low" } },
+		});
+		Object.assign(mode, {
+			argumentCompletionCommands: [],
+			autocompleteProvider: {
+				getSuggestions: () => ({ items: [{ label: "/thinking", value: "thinking" }], prefix: "/" }),
+			},
+			ui: {
+				showOverlay: (component: SlashCommandPalette) => {
+					overlay = component;
+					return { hide: vi.fn() };
+				},
+				setFocus: vi.fn(),
+				requestRender: vi.fn(),
+			},
+			editor,
+			defaultEditor: editor,
+			editorContainer,
+			selectThinkingLevel,
+		});
+		mode.setupEditorSubmitHandler();
+		await mode.showSlashCommandPalette();
+		overlay?.handleInput("\r");
+		const selector = editorContainer.children[0];
+		expect(selector).not.toBe(editor);
+		selector.handleInput?.(key);
+
+		expect(editorContainer.children).toEqual([editor]);
+		expect(editor.getText()).toBe(draft);
+		expect(editor.getCursor()).toEqual(cursor);
+		expect(selectThinkingLevel).toHaveBeenCalledTimes(key === "\r" ? 1 : 0);
 	});
 
 	it("discards completions if the workspace changes while the palette is opening", async () => {

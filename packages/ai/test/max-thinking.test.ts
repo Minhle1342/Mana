@@ -99,6 +99,7 @@ describe("max thinking level", () => {
 		"gpt-6.1-terra",
 		"gpt-6.2-astra",
 		"gpt-6.2-sol",
+		"gpt-6.3-astra",
 	] as const)("sends max as a configuration_update item to the Codex Responses API for %s", async (modelId) => {
 		const request = (await captureCodexMaxRequest(getModel("openai-codex", modelId))) as { input: unknown[] };
 		expect(request.input.at(-1)).toEqual({ type: "configuration_update", reasoning: { effort: "max" } });

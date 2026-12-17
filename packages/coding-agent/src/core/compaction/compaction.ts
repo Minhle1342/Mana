@@ -23,7 +23,7 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "@earendil-works/pi-ai/compat";
-import { completeSimple } from "@earendil-works/pi-ai/compat";
+import { completeSimple, streamSimple } from "@earendil-works/pi-ai/compat";
 import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
@@ -638,6 +638,7 @@ export async function completeSummarization(
 	streamFn?: StreamFn,
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
+	onPreview?: (text: string) => void,
 ): Promise<AssistantMessage> {
 	// Avoid cache writes for one-off summaries. Reuse caller-supplied routing when available;
 	// callers without a session ID, including branch summaries, receive a fresh routing ID.
@@ -646,10 +647,25 @@ export async function completeSummarization(
 		cacheRetention: "none",
 		sessionId: options.sessionId ?? uuidv7(),
 	};
-	const produce = async (): Promise<AssistantMessage> =>
-		streamFn
-			? (await streamFn(model, context, requestOptions)).result()
-			: completeSimple(model, context, requestOptions);
+	let preview = "";
+	const produce = async (): Promise<AssistantMessage> => {
+		if (!onPreview && !streamFn) return completeSimple(model, context, requestOptions);
+		if (preview) {
+			preview = "";
+			onPreview?.(preview);
+		}
+		const stream = streamFn
+			? await streamFn(model, context, requestOptions)
+			: streamSimple(model, context, requestOptions);
+		if (onPreview) {
+			for await (const event of stream) {
+				if (event.type !== "text_delta" || !event.delta || requestOptions.signal?.aborted) continue;
+				preview += event.delta;
+				onPreview(preview);
+			}
+		}
+		return stream.result();
+	};
 	return retryAssistantCall(produce, retry, requestOptions.signal, callbacks);
 }
 
@@ -725,6 +741,7 @@ export async function generateSummaryWithUsage(
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
 	sessionId?: string,
+	onPreview?: (text: string) => void,
 ): Promise<{ text: string; usage: Usage }> {
 	// Use update prompt if we have a previous summary, otherwise initial prompt
 	let basePrompt = previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT;
@@ -753,6 +770,7 @@ export async function generateSummaryWithUsage(
 		streamFn,
 		retry,
 		callbacks,
+		onPreview,
 	);
 
 	const failure = getSummarizationFailure(response, "Summarization");
@@ -978,6 +996,7 @@ export async function compact(
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
 	sessionId?: string,
+	onPreview?: (text: string) => void,
 ): Promise<CompactionResult> {
 	const {
 		firstKeptEntryId,
@@ -1012,10 +1031,12 @@ export async function compact(
 				retry,
 				callbacks,
 				sessionId,
+				onPreview,
 			);
 			historyText = historyResult.text;
 			historyUsage = historyResult.usage;
 		}
+		const splitPrefix = `${historyText}\n\n---\n\n**Turn Context (split turn):**\n\n`;
 		const turnPrefixResult = await generateTurnPrefixSummary(
 			turnPrefixMessages,
 			model,
@@ -1029,9 +1050,9 @@ export async function compact(
 			callbacks,
 			sessionId,
 			customInstructions,
+			onPreview && ((text) => onPreview(text ? splitPrefix + text : historyText)),
 		);
-		// Merge into single summary
-		summary = `${historyText}\n\n---\n\n**Turn Context (split turn):**\n\n${turnPrefixResult.text}`;
+		summary = splitPrefix + turnPrefixResult.text;
 		summaryUsage = historyUsage ? combineUsage(historyUsage, turnPrefixResult.usage) : turnPrefixResult.usage;
 	} else {
 		// Just generate history summary
@@ -1050,6 +1071,7 @@ export async function compact(
 			retry,
 			callbacks,
 			sessionId,
+			onPreview,
 		);
 		summary = result.text;
 		summaryUsage = result.usage;
@@ -1088,6 +1110,7 @@ async function generateTurnPrefixSummary(
 	callbacks?: RetryCallbacks,
 	sessionId?: string,
 	customInstructions?: string,
+	onPreview?: (text: string) => void,
 ): Promise<{ text: string; usage: Usage }> {
 	const llmMessages = convertToLlm(messages);
 	const conversationText = serializeConversation(llmMessages);
@@ -1103,6 +1126,7 @@ async function generateTurnPrefixSummary(
 		streamFn,
 		retry,
 		callbacks,
+		onPreview,
 	);
 
 	const failure = getSummarizationFailure(response, "Turn prefix summarization");

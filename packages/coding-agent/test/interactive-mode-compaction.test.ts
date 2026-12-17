@@ -3,10 +3,102 @@ import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import type { SessionEntry } from "../src/core/session-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { getMarkdownTheme, initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 describe("InteractiveMode compaction events", () => {
+	test("keeps one animated preview and does not remount it on a late chunk after stop", () => {
+		initTheme("dark");
+		const mode = Object.create(InteractiveMode.prototype) as InteractiveMode;
+		const chatContainer = new Container();
+		const requestRender = vi.fn();
+		const slot = {
+			session: { subscribe: vi.fn<(_listener: unknown, preview?: (text: string) => void) => void>() },
+		};
+		Object.defineProperty(mode, "settingsManager", { value: { getShowTerminalProgress: () => false } });
+		Object.assign(mode, {
+			isInitialized: true,
+			tabManager: { getActiveTab: () => slot },
+			chatContainer,
+			ui: { requestRender },
+			outputPad: 0,
+			getMarkdownThemeWithSettings: getMarkdownTheme,
+			workingIndicatorOptions: { frames: ["⠋", "⠙"], intervalMs: 100 },
+			themeController: { disableAutoSync() {} },
+			footer: { dispose() {} },
+			footerDataProvider: { dispose() {} },
+			disposeActiveSelector() {},
+			clearStatusIndicator() {},
+			clearExtensionTerminalInputListeners() {},
+			stopInteractiveTui() {},
+			unregisterSignalHandlers() {},
+		});
+		Reflect.get(mode, "setupTabListeners").call(mode, slot);
+		const updatePreview = slot.session.subscribe.mock.calls[0][1]!;
+		const render = () => stripAnsi(chatContainer.render(120).join("\n"));
+		vi.useFakeTimers();
+		try {
+			updatePreview("First chunk");
+			expect(render().split("\n")[1]).toBe("[⠋ Compacting]");
+			expect(render()).toContain("First chunk");
+			vi.advanceTimersByTime(100);
+			updatePreview("First chunk and more text");
+			expect(render().split("\n")[1]).toBe("[⠙ Compacting]");
+			expect(chatContainer.children).toHaveLength(1);
+			expect(render()).toContain("First chunk and more text");
+			mode.stop("transcript");
+			expect(chatContainer.children).toHaveLength(0);
+			requestRender.mockClear();
+			updatePreview("First chunk and more text after stop");
+			expect(chatContainer.children).toHaveLength(0);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(requestRender).not.toHaveBeenCalled();
+		} finally {
+			updatePreview("");
+			vi.useRealTimers();
+		}
+	});
+
+	test("only shows the active tab's buffered preview", () => {
+		initTheme("dark");
+		const makeSlot = () => ({
+			session: { subscribe: vi.fn<(_listener: unknown, preview?: (text: string) => void) => void>() },
+		});
+		const first = makeSlot();
+		const second = makeSlot();
+		let active = first;
+		const mode = Object.create(InteractiveMode.prototype) as InteractiveMode;
+		const chatContainer = new Container();
+		Object.assign(mode, {
+			isInitialized: true,
+			tabManager: { getActiveTab: () => active },
+			chatContainer,
+			ui: { requestRender: vi.fn() },
+			outputPad: 0,
+			getMarkdownThemeWithSettings: getMarkdownTheme,
+			workingIndicatorOptions: { frames: ["⠋"] },
+		});
+		const attach = Reflect.get(mode, "setupTabListeners").bind(mode) as (slot: typeof first) => void;
+		const bind = Reflect.get(mode, "subscribeToAgent").bind(mode) as () => void;
+		attach(first);
+		attach(second);
+		const firstPreview = first.session.subscribe.mock.calls[0][1]!;
+		const secondPreview = second.session.subscribe.mock.calls[0][1]!;
+		firstPreview("first summary");
+		secondPreview("second summary");
+		const render = () => stripAnsi(chatContainer.render(120).join("\n"));
+		expect(render()).toContain("first summary");
+		expect(render()).not.toContain("second summary");
+
+		active = second;
+		bind();
+		firstPreview("");
+		expect(render()).toContain("second summary");
+		expect(render()).not.toContain("first summary");
+		secondPreview("");
+		expect(chatContainer.children).toHaveLength(0);
+	});
+
 	test("uses the cache miss notice setting for compaction and branch summary costs", () => {
 		const usage: Usage = {
 			input: 10,

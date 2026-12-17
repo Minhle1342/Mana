@@ -1,5 +1,6 @@
 // Task-scoped children, command receipts and undelivered results in the parent's durable store.
 import { type ConversationId, defineDoc, type TaskId } from "@earendil-works/pi-durable";
+import type { WorkspaceIdentity } from "../subagent-workspace.ts";
 
 export type ChildOutcome =
 	| { status: "answered"; answer: string }
@@ -17,6 +18,7 @@ export type RegisteredChild = {
 	reporters: TaskId[];
 	cwd: string;
 	followsCwd: boolean;
+	workspace?: WorkspaceIdentity;
 	outcome?: ChildOutcome;
 };
 

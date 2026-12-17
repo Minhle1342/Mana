@@ -1,5 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, type Model, normalizeContext, type TranscriptContext } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	type Model,
+	normalizeContext,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type CompactionPreparation,
@@ -94,6 +100,65 @@ describe("generateSummary reasoning options", () => {
 			reasoning: "medium",
 			apiKey: "test-key",
 		});
+	});
+
+	it("streams only text before the summary request finishes", async () => {
+		const stream = createAssistantMessageEventStream();
+		const onPreview = vi.fn();
+		const pending = completeSummarization(
+			createModel(false),
+			normalizeContext({ systemPrompt: "Summarize", messages: [] }),
+			{},
+			() => stream,
+			undefined,
+			undefined,
+			onPreview,
+		);
+		try {
+			stream.push({ type: "thinking_delta", contentIndex: 0, delta: "hidden", partial: mockSummaryResponse });
+			stream.push({ type: "text_delta", contentIndex: 1, delta: "## Goal", partial: mockSummaryResponse });
+			await vi.waitFor(() => expect(onPreview.mock.calls).toEqual([["## Goal"]]));
+			stream.push({ type: "text_delta", contentIndex: 1, delta: "\nTest summary", partial: mockSummaryResponse });
+		} finally {
+			stream.push({ type: "done", reason: "stop", message: mockSummaryResponse });
+		}
+		await expect(pending).resolves.toMatchObject(mockSummaryResponse);
+		expect(onPreview.mock.calls).toEqual([["## Goal"], ["## Goal\nTest summary"]]);
+	});
+
+	it("clears partial text from a failed request before publishing its retry", async () => {
+		const onPreview = vi.fn();
+		let attempts = 0;
+		const result = await completeSummarization(
+			createModel(false),
+			normalizeContext({ systemPrompt: "Summarize", messages: [] }),
+			{},
+			() => {
+				const stream = createAssistantMessageEventStream();
+				const first = attempts++ === 0;
+				stream.push({
+					type: "text_delta",
+					contentIndex: 0,
+					delta: first ? "partial" : "retry",
+					partial: mockSummaryResponse,
+				});
+				if (first) {
+					stream.push({
+						type: "error",
+						reason: "error",
+						error: { ...mockSummaryResponse, stopReason: "error", errorMessage: "Connection reset by peer" },
+					});
+				} else {
+					stream.push({ type: "done", reason: "stop", message: mockSummaryResponse });
+				}
+				return stream;
+			},
+			{ enabled: true, maxRetries: 1, baseDelayMs: 0 },
+			undefined,
+			onPreview,
+		);
+		expect(result).toMatchObject(mockSummaryResponse);
+		expect(onPreview.mock.calls).toEqual([["partial"], [""], ["retry"]]);
 	});
 
 	it("preserves the string result from generateSummary", async () => {

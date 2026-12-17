@@ -102,7 +102,7 @@ import type {
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
-import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
+import { createCompactionSummaryMessage, createCustomMessage, stripContextNoteFrame } from "../../core/messages.ts";
 import {
 	defaultModelPerProvider,
 	findExactModelReferenceMatch,
@@ -194,6 +194,7 @@ import { StartupBackdrop } from "./components/startup-backdrop.ts";
 import {
 	BranchSummaryStatusIndicator,
 	CompactionStatusIndicator,
+	type CompactionStatusReason,
 	IdleStatus,
 	RetryStatusIndicator,
 	type StatusIndicator,
@@ -521,6 +522,8 @@ interface BtwRequest {
 	leafId: string | null;
 	overlay?: OverlayHandle;
 	statusIndicator?: StatusIndicator;
+	/** Answer received while the requesting tab was in the background. */
+	answer?: string;
 }
 
 /** Whether the active tab's session has nothing to show yet: no messages, chat lines, or running turn. */
@@ -644,6 +647,9 @@ export class InteractiveMode {
 	private pendingUserInputs: string[] = [];
 	private activeStatusIndicator: StatusIndicator | undefined = undefined;
 	private activeWorkingIndicatorEmbedded = false;
+	/** Session tab the active status indicator belongs to; undefined when no indicator is showing. */
+	private activeStatusSession: AgentSession | undefined = undefined;
+	private compactionReasons?: WeakMap<AgentSession, CompactionStatusReason>;
 	private readonly idleStatus = new IdleStatus();
 	private workingMessage: string | undefined = undefined;
 	private workingVisible = true;
@@ -669,6 +675,8 @@ export class InteractiveMode {
 
 	// Streaming message tracking
 	private streamingComponent: AssistantMessageComponent | undefined = undefined;
+	private compactionPreviewText?: WeakMap<AgentSession, string>;
+	private compactionPreview?: { container: Container; indicator: WorkingStatusIndicator; markdown: Markdown };
 	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
 	private streamingMessage: AssistantMessage | undefined = undefined;
 
@@ -724,6 +732,8 @@ export class InteractiveMode {
 	private bugReportHintShown = false;
 	private installChangeWarningShown = false;
 	private btw: BtwRequest | undefined;
+	/** Each tab's parked `/btw` question, so switching tabs parks instead of aborting it. */
+	private readonly btwBySession = new Map<AgentSession, BtwRequest>();
 
 	// Extension UI state
 	// Extension dialogs shown in the editor slot (select, confirm, input, editor, inline custom).
@@ -2507,7 +2517,8 @@ export class InteractiveMode {
 		this.subagentUi?.dispose();
 		this.subagentUi = undefined;
 
-		this.cancelBtw();
+		this.detachBtw();
+		if (this.compactionPreview) this.updateCompactionPreview("");
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.programStatus.reset();
@@ -2525,6 +2536,7 @@ export class InteractiveMode {
 			return;
 		}
 
+		this.attachBtw(session);
 		if (!options.renderBeforeBind) {
 			this.subscribeToAgent();
 		}
@@ -2538,7 +2550,9 @@ export class InteractiveMode {
 	private configureTabRuntime(runtime: AgentSessionRuntime, tabId: string): void {
 		runtime.setSessionFileReservation((path) => this.tabManager.reserveSessionFile(path, runtime));
 		runtime.setBeforeSessionInvalidate(() => {
-			// The tab's session is being replaced or disposed: its retry UI dies with it.
+			// The old session's parked UI must not survive replacement or disposal.
+			const request = this.btwBySession.get(runtime.session);
+			if (request) this.cancelBtw(request);
 			this.resetTabRetryUi(tabId);
 			if (this.tabManager?.getActiveTab()?.runtime === runtime) {
 				this.resetExtensionUI();
@@ -2565,8 +2579,14 @@ export class InteractiveMode {
 
 	private setupTabListeners(slot: TabSlot): void {
 		const session = slot.session;
-		session.subscribe(async (event) => {
+		const onEvent = async (event: AgentSessionEvent) => {
 			if (slot.session !== session) return;
+			if (event.type === "compaction_start") {
+				this.compactionReasons ??= new WeakMap();
+				this.compactionReasons.set(session, event.reason);
+			} else if (event.type === "compaction_end") {
+				this.compactionReasons?.delete(session);
+			}
 			if (
 				event.type === "compaction_end" &&
 				!slot.runtime.isSessionEnding &&
@@ -2574,8 +2594,21 @@ export class InteractiveMode {
 			) {
 				void this.flushCompactionQueue({ willRetry: event.willRetry, session });
 			}
+			// A status that ends in a background tab must not stay on the editor: only the
+			// owning tab's end clears its bar, never a foreground tab's.
+			if (event.type === "compaction_end" && this.activeStatusSession === session) {
+				this.clearStatusIndicator("compaction");
+			}
+			if (event.type === "summarization_retry_finished" && this.activeStatusSession === session) {
+				const kind = this.activeStatusIndicator?.kind;
+				if (kind === "compaction" || kind === "branchSummary") this.clearStatusIndicator(kind);
+			}
 			if (event.type === "agent_start") this.resetTabRetryUi(slot.id);
 			if (event.type === "agent_start" || event.type === "agent_end" || event.type === "agent_settled") {
+				// Switching back between agent_end and settlement can re-mount the working bar.
+				if (event.type !== "agent_start" && this.activeStatusSession === session) {
+					this.clearStatusIndicator("working");
+				}
 				this.refreshTabBar();
 				this.ui.requestRender();
 				return;
@@ -2618,6 +2651,16 @@ export class InteractiveMode {
 				this.refreshTabBar();
 				this.ui.requestRender();
 			}
+		};
+		session.subscribe(onEvent, (text) => {
+			if (slot.session !== session) return;
+			if (text) {
+				this.compactionPreviewText ??= new WeakMap();
+				this.compactionPreviewText.set(session, text);
+			} else {
+				this.compactionPreviewText?.delete(session);
+			}
+			if (this.session === session) this.updateCompactionPreview(text);
 		});
 	}
 
@@ -3116,6 +3159,23 @@ export class InteractiveMode {
 		return true;
 	}
 
+	/** Mount the component streaming `message` into the chat; used at message_start and to restore a tab switched back to mid-turn. */
+	private createStreamingComponent(message: AssistantMessage): void {
+		this.streamingComponent = new AssistantMessageComponent(
+			undefined,
+			this.hideThinkingBlock,
+			this.getMarkdownThemeWithSettings(),
+			this.hiddenThinkingLabel,
+			this.outputPad,
+			this.getMarkdownTransformers(),
+		);
+		this.streamingMessage = message;
+		const summary = this.toolContract?.summary();
+		if (summary) this.streamingComponent.setToolSummary(summary);
+		this.chatContainer.addChild(this.streamingComponent);
+		this.streamingComponent.updateContent(message, true);
+	}
+
 	private renderCurrentSessionState(): void {
 		this.toolContract?.resetGroups();
 		this.loadedResourcesContainer.clear();
@@ -3127,6 +3187,26 @@ export class InteractiveMode {
 		this.streamingMessage = undefined;
 		this.pendingTools.clear();
 		this.renderInitialMessages();
+		const foreground = this.session;
+		const { streamingMessage, pendingToolCalls } = foreground.agent.state;
+		if (streamingMessage?.role === "assistant") {
+			this.createStreamingComponent(streamingMessage);
+			this.ui.requestRender();
+		}
+		// Tool execution starts after the assistant message is saved. Reuse its replayed cards.
+		for (const id of pendingToolCalls) this.toolContract?.resumeRunning(id);
+
+		if (this.activeStatusSession && this.activeStatusSession !== foreground) this.clearStatusIndicator();
+		const activeKind = this.activeStatusIndicator?.kind;
+		const reason = this.compactionReasons?.get(foreground);
+		if (foreground.isCompacting && reason) {
+			if (activeKind !== "compaction" && activeKind !== "retry")
+				this.showCompactionStatusIndicator(reason, foreground);
+		} else if (foreground.isStreaming && this.workingVisible) {
+			if (!activeKind) this.showWorkingStatusIndicator();
+		} else {
+			this.clearStatusIndicator("working");
+		}
 	}
 
 	/**
@@ -3264,9 +3344,10 @@ export class InteractiveMode {
 		return true;
 	}
 
-	private showStatusIndicator(indicator: StatusIndicator): void {
+	private showStatusIndicator(indicator: StatusIndicator, session?: AgentSession): void {
 		this.activeStatusIndicator?.dispose();
 		this.activeStatusIndicator = indicator;
+		this.activeStatusSession = session;
 		this.activeWorkingIndicatorEmbedded = false;
 		this.statusContainer.clear();
 		this.setEditorWorkingStatusIndicator(undefined);
@@ -3284,6 +3365,7 @@ export class InteractiveMode {
 		const clearedIndicator = this.activeStatusIndicator;
 		const clearedIndicatorWasEmbedded = this.activeWorkingIndicatorEmbedded;
 		clearedIndicator?.dispose();
+		if (clearedIndicator) this.activeStatusSession = undefined;
 		this.activeStatusIndicator = undefined;
 		this.activeWorkingIndicatorEmbedded = false;
 		this.statusContainer.clear();
@@ -3343,7 +3425,7 @@ export class InteractiveMode {
 			state.indicator = new RetryStatusIndicator(this.ui, attempt, maxAttempts, delayMs);
 		}
 		if (state.indicator && this.activeStatusIndicator !== state.indicator) {
-			this.showStatusIndicator(state.indicator);
+			this.showStatusIndicator(state.indicator, slot.session);
 		}
 		if (state.autoRetry && !state.onEscape) {
 			state.onEscape = this.defaultEditor.onEscape;
@@ -3358,9 +3440,18 @@ export class InteractiveMode {
 		this.restoreTabEscape(state);
 		if (!state.indicator || this.activeStatusIndicator !== state.indicator) return;
 		this.activeStatusIndicator = undefined;
+		this.activeStatusSession = undefined;
 		this.activeWorkingIndicatorEmbedded = false;
 		this.statusContainer.clear();
 		this.setEditorWorkingStatusIndicator(undefined);
+	}
+
+	private showCompactionStatusIndicator(reason: CompactionStatusReason, session: AgentSession): void {
+		const colorFn = isEmbeddedStatus(this.editor)
+			? (text: string) =>
+					(this.editor.borderColor ?? theme.getThinkingBorderColor(session.thinkingLevel || "off"))(text)
+			: undefined;
+		this.showStatusIndicator(new CompactionStatusIndicator(this.ui, reason, colorFn), session);
 	}
 
 	private showWorkingStatusIndicator(): void {
@@ -3375,6 +3466,7 @@ export class InteractiveMode {
 				this.workingIndicatorOptions,
 				colorFn,
 			),
+			this.session,
 		);
 	}
 
@@ -3385,7 +3477,10 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
-		if (this.session.isStreaming && this.activeStatusIndicator?.kind !== "working") {
+		if (
+			this.session.isStreaming &&
+			(this.activeStatusIndicator?.kind !== "working" || this.activeStatusSession !== this.session)
+		) {
 			this.showWorkingStatusIndicator();
 		}
 		this.ui.requestRender();
@@ -4241,31 +4336,27 @@ export class InteractiveMode {
 
 			if (this.handleBtwCommand(text)) return;
 
-			// Handle commands
+			// Selector commands leave the editor alone: Enter clears typed input before onSubmit,
+			// while the command palette submits separately from the draft.
 			if (text === "/agents") {
-				this.editor.setText("");
 				await this.subagentUi?.open();
 				return;
 			}
 			if (text === "/settings") {
 				this.showSettingsSelector();
-				this.editor.setText("");
 				return;
 			}
 			if (text === "/scoped-models") {
-				this.editor.setText("");
 				await this.showModelsSelector();
 				return;
 			}
 			if (text === "/model" || text.startsWith("/model ")) {
 				const searchTerm = text.startsWith("/model ") ? text.slice(7).trim() : undefined;
-				this.editor.setText("");
 				await this.handleModelCommand(searchTerm);
 				return;
 			}
 			if (text === "/thinking" || text.startsWith("/thinking ")) {
 				const searchTerm = text.startsWith("/thinking ") ? text.slice(10).trim() : undefined;
-				this.editor.setText("");
 				this.handleThinkingCommand(searchTerm);
 				return;
 			}
@@ -4321,7 +4412,6 @@ export class InteractiveMode {
 			}
 			if (text === "/fork") {
 				this.showUserMessageSelector();
-				this.editor.setText("");
 				return;
 			}
 			if (text === "/clone") {
@@ -4438,23 +4528,19 @@ export class InteractiveMode {
 			}
 			if (text === "/tree") {
 				this.showTreeSelector();
-				this.editor.setText("");
 				return;
 			}
 			if (text === "/trust") {
 				this.showTrustSelector();
-				this.editor.setText("");
 				return;
 			}
 			if (text === "/login" || text.startsWith("/login ")) {
 				const providerRef = text.startsWith("/login ") ? text.slice(7).trim() : undefined;
-				this.editor.setText("");
 				await this.handleLoginCommand(providerRef);
 				return;
 			}
 			if (text === "/logout") {
 				this.showOAuthSelector("logout");
-				this.editor.setText("");
 				return;
 			}
 			if (text === "/tab" || text.startsWith("/tab ")) {
@@ -4500,7 +4586,6 @@ export class InteractiveMode {
 			}
 			if (text === "/resume") {
 				this.showSessionSelector();
-				this.editor.setText("");
 				return;
 			}
 			if (text === "/quit") {
@@ -4567,9 +4652,40 @@ export class InteractiveMode {
 		};
 	}
 
+	private updateCompactionPreview(text: string): void {
+		if (!text || !this.isInitialized) {
+			if (this.compactionPreview) {
+				this.compactionPreview.indicator.dispose();
+				this.chatContainer.removeChild(this.compactionPreview.container);
+				this.compactionPreview = undefined;
+				this.ui.requestRender();
+			}
+			return;
+		}
+
+		if (!this.compactionPreview) {
+			const container = new Container();
+			const indicator = new WorkingStatusIndicator(this.ui, "Compacting", this.workingIndicatorOptions);
+			container.addChild(new Spacer(1));
+			container.addChild({
+				render: (width) => (width >= 2 ? [`[${indicator.renderInBorder(width - 2)}]`] : []),
+				invalidate: () => indicator.invalidate(),
+			});
+			const markdown = new Markdown("", this.outputPad, 0, this.getMarkdownThemeWithSettings());
+			container.addChild(markdown);
+			this.compactionPreview = { container, indicator, markdown };
+		}
+		const { container, markdown } = this.compactionPreview;
+		if (!this.chatContainer.children.includes(container)) this.chatContainer.addChild(container);
+		markdown.setText(text);
+		this.ui.requestRender();
+	}
+
 	private subscribeToAgent(): void {
 		const slot = this.tabManager?.getActiveTab();
 		const session = this.session;
+		const preview = this.compactionPreviewText?.get(session);
+		if (preview) this.updateCompactionPreview(preview);
 		this.unsubscribe = session.subscribe(async (event) => {
 			if (this.session !== session) return;
 			if (event.type === "compaction_end" && slot?.runtime.isSessionEnding) return;
@@ -4598,7 +4714,10 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(true);
 				}
 				if (this.workingVisible) {
-					if (this.activeStatusIndicator?.kind !== "working") {
+					if (
+						this.activeStatusIndicator?.kind !== "working" ||
+						this.activeStatusSession !== (slot?.session ?? this.session)
+					) {
 						this.showWorkingStatusIndicator();
 					}
 				} else {
@@ -4680,24 +4799,16 @@ export class InteractiveMode {
 					this.updatePendingMessagesDisplay();
 					this.ui.requestRender();
 				} else if (event.message.role === "assistant") {
-					this.streamingComponent = new AssistantMessageComponent(
-						undefined,
-						this.hideThinkingBlock,
-						this.getMarkdownThemeWithSettings(),
-						this.hiddenThinkingLabel,
-						this.outputPad,
-						this.getMarkdownTransformers(),
-					);
-					this.streamingMessage = event.message;
-					const summary = this.toolContract?.summary();
-					if (summary) this.streamingComponent.setToolSummary(summary);
-					this.chatContainer.addChild(this.streamingComponent);
-					this.streamingComponent.updateContent(this.streamingMessage, true);
+					this.createStreamingComponent(event.message);
 					this.ui.requestRender();
 				}
 				break;
 
 			case "message_update":
+				// A switch during this turn dropped the component; remount so updates keep rendering.
+				if (!this.streamingComponent && event.message.role === "assistant") {
+					this.createStreamingComponent(event.message);
+				}
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
 					this.streamingComponent.updateContent(this.streamingMessage, true);
@@ -4721,6 +4832,10 @@ export class InteractiveMode {
 
 			case "message_end":
 				if (event.message.role === "user") break;
+				// Same switch race as message_update: remount so the final message renders once.
+				if (!this.streamingComponent && event.message.role === "assistant") {
+					this.createStreamingComponent(event.message);
+				}
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
 					let errorMessage: string | undefined;
@@ -4827,13 +4942,7 @@ export class InteractiveMode {
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
 				}
-				const colorFn = isEmbeddedStatus(this.editor)
-					? (text: string) =>
-							(this.editor.borderColor ?? theme.getThinkingBorderColor(this.session.thinkingLevel || "off"))(
-								text,
-							)
-					: undefined;
-				this.showStatusIndicator(new CompactionStatusIndicator(this.ui, event.reason, colorFn));
+				this.showCompactionStatusIndicator(event.reason, slot?.session ?? this.session);
 				this.ui.requestRender();
 				break;
 			}
@@ -4902,7 +5011,7 @@ export class InteractiveMode {
 				}
 				state.indicator?.dispose();
 				state.indicator = new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs);
-				this.showStatusIndicator(state.indicator);
+				this.showStatusIndicator(state.indicator, slot?.session ?? this.session);
 				this.ui.requestRender();
 				break;
 			}
@@ -4923,7 +5032,7 @@ export class InteractiveMode {
 				state.pendingRetry = undefined;
 				state.indicator?.dispose();
 				state.indicator = new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs);
-				this.showStatusIndicator(state.indicator);
+				this.showStatusIndicator(state.indicator, slot?.session ?? this.session);
 				this.ui.requestRender();
 				break;
 			}
@@ -4931,15 +5040,9 @@ export class InteractiveMode {
 			case "summarization_retry_attempt_start": {
 				this.resetTabRetryUi(this.retryStateKey(slot));
 				if (event.source === "branchSummary") {
-					this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui));
+					this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui), slot?.session ?? this.session);
 				} else {
-					const colorFn = isEmbeddedStatus(this.editor)
-						? (text: string) =>
-								(this.editor.borderColor ?? theme.getThinkingBorderColor(this.session.thinkingLevel || "off"))(
-									text,
-								)
-						: undefined;
-					this.showStatusIndicator(new CompactionStatusIndicator(this.ui, event.reason, colorFn));
+					this.showCompactionStatusIndicator(event.reason, slot?.session ?? this.session);
 				}
 				this.ui.requestRender();
 				break;
@@ -4960,7 +5063,7 @@ export class InteractiveMode {
 			typeof message.content === "string"
 				? [{ type: "text", text: message.content }]
 				: message.content.filter((c: { type: string }) => c.type === "text");
-		return textBlocks.map((c) => (c as { text: string }).text).join("");
+		return stripContextNoteFrame(textBlocks.map((c) => (c as { text: string }).text).join(""));
 	}
 
 	/** Turn index of a user message, counted on the active branch so compaction never resets it. */
@@ -5871,7 +5974,7 @@ export class InteractiveMode {
 			this.showWarning("Usage: /btw <question>");
 			return true;
 		}
-		if (this.btw) {
+		if (this.btwBySession.has(this.session)) {
 			this.showStatus("A /btw question is already open");
 			return true;
 		}
@@ -5882,6 +5985,7 @@ export class InteractiveMode {
 			leafId: this.session.sessionManager.getLeafId(),
 		};
 		this.btw = request;
+		this.btwBySession.set(request.session, request);
 		this.editor.setText("");
 		const colorFn = isEmbeddedStatus(this.editor)
 			? (text: string) =>
@@ -5896,9 +6000,16 @@ export class InteractiveMode {
 	private async runBtw(question: string, request: BtwRequest): Promise<void> {
 		try {
 			const answer = await request.session.askBtw(question, { signal: request.controller.signal });
+			request.answer = answer;
 			if (!this.isBtwCurrent(request)) return;
 			this.showBtwAnswer(answer, request);
 		} catch (error) {
+			if (this.btw !== request) {
+				// Parked in a background tab: drop it without touching the foreground editor.
+				if (this.btwBySession.get(request.session) === request) this.btwBySession.delete(request.session);
+				this.clearBtwStatus(request);
+				return;
+			}
 			if (!this.isBtwCurrent(request)) return;
 			// cancelBtw aborts the request, so read the flag before it flips.
 			const aborted = request.controller.signal.aborted;
@@ -5921,18 +6032,44 @@ export class InteractiveMode {
 		if (!request.statusIndicator) return;
 		request.statusIndicator.dispose();
 		request.statusIndicator = undefined;
-		this.setBtwStatusIndicator(undefined);
+		if (this.btw === request) this.setBtwStatusIndicator(undefined);
 	}
 
 	/** Drop the tracked question, abort its request, and remove its modal. */
-	private cancelBtw(): void {
-		const request = this.btw;
+	private cancelBtw(request = this.btw): void {
 		if (!request) return;
-		this.btw = undefined;
+		if (this.btwBySession.get(request.session) === request) this.btwBySession.delete(request.session);
 		request.controller.abort();
 		request.overlay?.hide();
 		this.clearBtwStatus(request);
+		if (this.btw === request) {
+			this.btw = undefined;
+			this.ui.requestRender();
+		}
+	}
+
+	/** Unmount the attached `/btw` UI without aborting it, so a tab switch parks the question. */
+	private detachBtw(): void {
+		const request = this.btw;
+		if (!request) return;
+		this.btw = undefined;
+		request.overlay?.hide();
+		this.setBtwStatusIndicator(undefined);
 		this.ui.requestRender();
+	}
+
+	/** Re-mount a tab's parked `/btw` question when the tab becomes active again. */
+	private attachBtw(session: AgentSession): void {
+		const request = this.btwBySession.get(session);
+		if (!request) return;
+		this.btw = request;
+		if (!this.isBtwCurrent(request)) {
+			this.cancelBtw(request);
+		} else if (request.statusIndicator) {
+			this.setBtwStatusIndicator(request.statusIndicator);
+		} else if (request.answer !== undefined) {
+			this.showBtwAnswer(request.answer, request);
+		}
 	}
 
 	/** True while `request` still owns the UI: same request, same session, not shutting down, same branch. */
@@ -6406,11 +6543,13 @@ export class InteractiveMode {
 			"agents",
 			"settings",
 			"model",
+			"thinking",
 			"tree",
 			"scoped-models",
 			"fork",
 			"trust",
 			"login",
+			"logout",
 			"resume",
 		]);
 		const items: PaletteItem[] = [];
@@ -6446,7 +6585,8 @@ export class InteractiveMode {
 		palette.onSelect = (commandText) => {
 			close();
 			if (!isCurrent()) return;
-			this.defaultEditor.setText("");
+			const commandName = commandText.slice(1).split(" ", 1)[0];
+			if (!selectorCommands.has(commandName)) this.defaultEditor.setText("");
 			// Free-form argument commands: leave the question/description for the user to type.
 			if (commandText === "/btw" || commandText === "/bug") {
 				this.defaultEditor.insertTextAtCursor(`${commandText} `);
@@ -7221,7 +7361,7 @@ export class InteractiveMode {
 
 					if (wantsSummary) {
 						this.chatContainer.addChild(new Spacer(1));
-						this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui));
+						this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui), session);
 						showingSummaryIndicator = true;
 						this.ui.requestRender();
 					}
@@ -8729,6 +8869,7 @@ export class InteractiveMode {
 	}
 
 	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
+		if (this.compactionPreview) this.updateCompactionPreview("");
 		this.subagentUi?.dispose();
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {
