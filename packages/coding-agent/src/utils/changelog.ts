@@ -198,5 +198,22 @@ export function getNewEntries(entries: ChangelogEntry[], lastVersion: string): C
 	return entries.filter((entry) => compareVersions(entry, last) > 0);
 }
 
+/** Select the installed release, or the visible upgrade range when a previous version is given. */
+export function getInstalledReleaseNotes(
+	entries: ChangelogEntry[],
+	version: string,
+	lastVersion?: string,
+): string | undefined {
+	const current = version.trim().match(/^v?(\d+\.\d+\.\d+)/)?.[1];
+	if (!current) return undefined;
+	const future = new Set(getNewEntries(entries, current));
+	const visible = lastVersion
+		? getNewEntries(entries, lastVersion)?.filter((entry) => !future.has(entry))
+		: entries.filter((entry) => entryVersion(entry) === current);
+	return visible?.length
+		? visible.map((entry) => normalizeChangelogLinks(entry.content, entry)).join("\n\n")
+		: undefined;
+}
+
 // Re-export getChangelogPath from paths.ts for convenience
 export { getChangelogPath } from "../config.ts";

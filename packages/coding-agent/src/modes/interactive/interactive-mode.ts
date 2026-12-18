@@ -64,6 +64,7 @@ import {
 	getAuthPath,
 	getDebugLogPath,
 	getDocsPath,
+	PACKAGE_NAME,
 	VERSION,
 } from "../../config.ts";
 import { type AgentSession, type AgentSessionEvent, parseSkillBlock } from "../../core/agent-session.ts";
@@ -102,6 +103,7 @@ import type {
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
+import { type ManaUpdateProgress, runManaUpdate } from "../../core/mana-self-update.ts";
 import { createCompactionSummaryMessage, createCustomMessage, stripContextNoteFrame } from "../../core/messages.ts";
 import {
 	defaultModelPerProvider,
@@ -139,12 +141,19 @@ import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
 import { addMcpServerConfig } from "../../extensions/mcp/config.ts";
-import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
+import {
+	getChangelogPath,
+	getInstalledReleaseNotes,
+	getNewEntries,
+	normalizeChangelogLinks,
+	parseChangelog,
+} from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
 import { flushStdout } from "../../utils/flush-stdout.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensurePngTranscoder } from "../../utils/image-convert.ts";
+import { restartMana } from "../../utils/mana-restart.ts";
 import { getCwdRelativePath, pathsEqual, resolvePath, shortenHomePath } from "../../utils/paths.ts";
 import { getPiUserAgent } from "../../utils/pi-user-agent.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
@@ -184,6 +193,7 @@ import {
 } from "./components/oauth-selector.ts";
 import { manaLogoLines, manaWordmark } from "./components/pi-logo.ts";
 import { createLoginMenuSelector } from "./components/radius-login-selector.ts";
+import { ReleaseDialog } from "./components/release-dialog.ts";
 import { ScopedModelsSelectorComponent } from "./components/scoped-models-selector.ts";
 import { SessionSelectorComponent } from "./components/session-selector.ts";
 import { SettingsSelectorComponent } from "./components/settings-selector.ts";
@@ -661,6 +671,7 @@ export class InteractiveMode {
 	private lastSigintTime = 0;
 	private lastEscapeTime = 0;
 	private changelogMarkdown: string | undefined = undefined;
+	private manaUpdateActive = false;
 	private extensionChangelogUpdates: ExtensionChangelogUpdate[] = [];
 	private startupNoticesShown = false;
 	/** Last cache-warming notice, extended in place while it is the last chat line. */
@@ -1202,7 +1213,7 @@ export class InteractiveMode {
 		this.tabBarContainer.addChild(new DynamicBorder());
 
 		// Load changelogs (only show new entries, skip for resumed sessions)
-		this.changelogMarkdown = this.getChangelogForDisplay();
+		this.changelogMarkdown = PACKAGE_NAME === "@minhle1342/mana" ? undefined : this.getChangelogForDisplay();
 		this.extensionChangelogUpdates = this.getExtensionChangelogUpdates();
 
 		// Fullscreen renders on the alternate screen, so text printed to stdout here would stay in the shell
@@ -1238,6 +1249,7 @@ export class InteractiveMode {
 			theme: this.settingsManager.getBackgroundTheme(),
 		});
 		const startFooter = new Container();
+		startFooter.addChild(new ThemedText(() => `${theme.bold("/update")} ${theme.fg("muted", "update Mana")}`, 1, 0));
 		startFooter.addChild(this.subagentStatus);
 		startFooter.addChild(this.footerContainer);
 		this.startScreen = new StartScreen({
@@ -1429,12 +1441,13 @@ export class InteractiveMode {
 				.finally(() => clearTimeout(timeout));
 		}
 
-		// Start version check asynchronously
-		checkForNewPiVersion(this.version).then((newRelease) => {
-			if (newRelease) {
-				this.showNewVersionNotification(newRelease);
-			}
-		});
+		if (PACKAGE_NAME === "@minhle1342/mana") {
+			this.showManaReleaseNotes("startup");
+		} else {
+			void checkForNewPiVersion(this.version).then((newRelease) => {
+				if (newRelease) this.showNewVersionNotification(newRelease);
+			});
+		}
 
 		// Start package update check asynchronously
 		this.checkForPackageUpdates()
@@ -1625,6 +1638,106 @@ export class InteractiveMode {
 		}
 
 		return undefined;
+	}
+
+	private showManaReleaseNotes(source: "startup" | "command"): void {
+		if (this.ui.hasOverlay()) return;
+		const lastVersion = source === "startup" ? this.settingsManager.getLastChangelogVersion() : undefined;
+		if (source === "startup" && !lastVersion) {
+			this.settingsManager.setLastChangelogVersion(VERSION);
+			this.reportInstallTelemetry(VERSION);
+			return;
+		}
+		const notes = getInstalledReleaseNotes(parseChangelog(getChangelogPath()), VERSION, lastVersion);
+		if (!notes && source === "startup") return;
+		const content = this.createChangelogMarkdown(notes ?? "Release notes are not available for this version.", 1, 0);
+		const overlay = this.ui.showOverlay(
+			new ReleaseDialog(`What's New in Mana v${VERSION}`, {
+				kind: "notes",
+				content,
+				getRows: () => this.ui.terminal.rows,
+				onClose: () => overlay.hide(),
+			}),
+			{ anchor: "center", width: "80%", maxHeight: "80%", margin: 1 },
+		);
+		if (source === "startup") {
+			this.settingsManager.setLastChangelogVersion(VERSION);
+			this.reportInstallTelemetry(VERSION);
+		}
+	}
+
+	private confirmManaRelease(title: string, message: string): Promise<boolean> {
+		return new Promise((resolve) => {
+			const overlay = this.ui.showOverlay(
+				new ReleaseDialog(title, {
+					kind: "confirm",
+					message,
+					onChoice: (confirmed) => {
+						overlay.hide();
+						resolve(confirmed);
+					},
+				}),
+				{ anchor: "center", width: "80%", maxHeight: "80%", margin: 1 },
+			);
+		});
+	}
+
+	private async handleManaUpdate(): Promise<void> {
+		if (this.manaUpdateActive || this.isShuttingDown || this.ui.hasOverlay()) return;
+		if (!this.isStartScreenVisible()) {
+			this.showStatus("Open a new tab to update Mana.");
+			return;
+		}
+		if (
+			this.tabManager
+				.getAllTabs()
+				.some(
+					({ session }) =>
+						session.isStreaming ||
+						session.isCompacting ||
+						session.isBashRunning ||
+						session.pendingMessageCount > 0,
+				)
+		) {
+			this.showStatus("Wait for running tasks to finish before updating Mana.");
+			return;
+		}
+		this.manaUpdateActive = true;
+		try {
+			if (!(await this.confirmManaRelease("Update Mana?", "Check npm and install the latest Mana release."))) return;
+			if (!this.settingsManager.getLastChangelogVersion()) this.settingsManager.setLastChangelogVersion(VERSION);
+			let progress: ManaUpdateProgress = { percent: 0, message: "Checking installation" };
+			const overlay = this.ui.showOverlay(
+				new ReleaseDialog("Updating Mana", { kind: "progress", getProgress: () => progress }),
+				{ anchor: "center", width: "80%", maxHeight: "80%", margin: 1 },
+			);
+			const result = await runManaUpdate(this.settingsManager.getGlobalSettings().npmCommand, (value) => {
+				progress = value;
+				if (value.percent === 100) this.ui.renderNow();
+				else this.ui.requestRender();
+			}).finally(() => overlay.hide());
+			if (result.kind === "up-to-date") {
+				this.showStatus("Mana is up to date.");
+				return;
+			}
+			if (!(await this.confirmManaRelease("Restart Mana now?", `Mana v${result.version} is installed.`))) {
+				this.showStatus("Restart Mana to use the new version.");
+				return;
+			}
+
+			const args: string[] = [];
+			if (!this.sessionManager.isPersisted()) args.push("--no-session");
+			else if (formatResumeCommand(this.sessionManager)) {
+				if (!this.sessionManager.usesDefaultSessionDir())
+					args.push("--session-dir", this.sessionManager.getSessionDir());
+				args.push("--session", this.sessionManager.getSessionId());
+			}
+			await this.shutdown({ restart: { entrypoint: result.entrypoint, args, cwd: this.sessionManager.getCwd() } });
+		} catch (error) {
+			this.showError(error instanceof Error ? error.message : "Could not update Mana.");
+		} finally {
+			this.manaUpdateActive = false;
+		}
 	}
 
 	private getExtensionChangelogUpdates(): ExtensionChangelogUpdate[] {
@@ -4398,6 +4511,12 @@ export class InteractiveMode {
 				this.syncStartScreen?.();
 				return;
 			}
+			if (text === "/update" || text === "/whatnew") {
+				this.editor.setText("");
+				if (text === "/update") await this.handleManaUpdate();
+				else this.showManaReleaseNotes("command");
+				return;
+			}
 			if (text === "/changelog") {
 				this.handleChangelogCommand();
 				this.editor.setText("");
@@ -5721,7 +5840,10 @@ export class InteractiveMode {
 	 */
 	private isShuttingDown = false;
 
-	private async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
+	private async shutdown(options?: {
+		fromSignal?: boolean;
+		restart?: { entrypoint: string; args: string[]; cwd: string };
+	}): Promise<void> {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
 		// Keep signal handlers registered until terminal cleanup has completed.
@@ -5773,6 +5895,16 @@ export class InteractiveMode {
 		// dispose() only starts killing a running `!` command, which on Windows loses the race with
 		// exit. After the last await, so it also catches a shell spawned after the abort.
 		killTrackedDetachedChildren();
+		if (options?.restart) {
+			try {
+				const { entrypoint, args, cwd } = options.restart;
+				process.exit(await restartMana(entrypoint, args, cwd));
+			} catch {
+				process.stderr.write("Could not restart Mana. Run mana again to finish the update.\n");
+				await flushStdout();
+				process.exit(1);
+			}
+		}
 		process.exit(0);
 	}
 

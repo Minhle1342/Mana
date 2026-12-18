@@ -18,6 +18,7 @@
 - Added optional user Markdown profiles to Durable `agents` run and spawn requests. Children keep their resolved settings across recovery.
 - Added optional `ownedFiles` to Durable and example Process subagents. Opted-in children run in retained detached Git worktrees, and concurrent batches reject overlapping file claims.
 - Added GPT-6.3 Astra to the OpenAI and OpenAI Codex model lists. The OpenAI list also includes three Healthcare configurations and GPT-6.2 Astra for Law for accounts with eligible API access.
+- Added `/update` to Mana's start screen for global npm installs, with confirmation, verified progress, and an optional restart. Mana shows release notes after an update; `/whatnew` reopens the installed version's notes.
 
 ### Changed
 
