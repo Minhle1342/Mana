@@ -25,36 +25,23 @@ Use Pi [interactively](docs/usage.md), automate it in [print or JSON mode](docs/
 
 ## Getting started
 
-Install the command-line interface:
+Mana requires Node.js 22.19 or newer. Install the Mana package globally and verify the command:
 
 ```bash
-curl -fsSL https://pi.dev/install.sh | sh
+npm install -g --ignore-scripts @minhle1342/mana
+mana --version
 ```
 
-On Windows:
+Start `mana` from the directory where you want it to work. In Mana, run `/login` to connect a subscription or API key.
 
-```shell
-powershell -c "irm https://pi.dev/install.ps1 | iex"
-```
+### Windows: `mana` is not recognized
 
-The installer pins all dependencies and updates Pi with `pi update`. Alternatively, install directly with npm, which does not pin transitive dependencies:
+- Downloading the tarball or extracting it does not install the `mana` command. To install a downloaded tarball, run `npm install -g --ignore-scripts "C:\path\to\minhle1342-mana-1.6.4.tgz"`.
+- After a global install, `npm prefix -g` prints the folder containing `mana.cmd`. If `mana.cmd` exists there but `where.exe mana` cannot find it, add that folder to your user `Path` and open a new terminal.
+- If you installed Mana without `-g`, run `.\node_modules\.bin\mana.cmd --version` from that workspace instead.
+- If you downloaded a standalone Windows archive, extract it and run `.\mana.exe` from the extracted directory, or use its full path from your workspace.
 
-```bash
-npm install -g --ignore-scripts @earendil-works/pi-coding-agent
-```
-
-Pi requires Node.js 22.19 or newer. The macOS, Linux, and Windows installers can install it if needed. Pi does not require dependency lifecycle scripts for a normal npm installation.
-
-On macOS and Linux, Nix users can install the latest release with `nix profile add github:earendil-works/pi/stable`. See the [quickstart](docs/quickstart.md#1-install-pi) for updating and pinning releases.
-
-Start Pi in the directory where you want it to work:
-
-```bash
-cd /path/to/project
-pi
-```
-
-For a built-in AI provider, run `/login` inside Pi to connect a subscription or API key. Then give Pi a task.
+The Pi installers and the `@earendil-works/pi-coding-agent` npm package install upstream Pi, not Mana.
 
 See the [documentation](docs/index.md) for full setup and usage instructions.
 

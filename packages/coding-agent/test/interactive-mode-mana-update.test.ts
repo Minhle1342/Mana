@@ -1,4 +1,4 @@
-import { type Component, setKeybindings } from "@earendil-works/pi-tui";
+import { type AutocompleteProvider, type Component, setKeybindings } from "@earendil-works/pi-tui";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { VERSION } from "../src/config.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
@@ -27,9 +27,26 @@ function createContext() {
 			overlay = undefined;
 		}),
 	};
-	const session = { isStreaming: false, isCompacting: false, isBashRunning: false, pendingMessageCount: 0 };
+	const session = {
+		isStreaming: false,
+		isCompacting: false,
+		isBashRunning: false,
+		pendingMessageCount: 0,
+		promptTemplates: [],
+		extensionRunner: { getRegisteredCommands: () => [] },
+	};
 	const methods = Object.getOwnPropertyDescriptors(InteractiveMode.prototype);
 	const context = {
+		manaUpdateAvailable: false,
+		showStartScreen: true,
+		skillCommands: new Map(),
+		setupAutocompleteProvider: vi.fn(),
+		get setManaUpdateAvailable() {
+			return methods.setManaUpdateAvailable.value as (available: boolean) => void;
+		},
+		get createBaseAutocompleteProvider() {
+			return methods.createBaseAutocompleteProvider.value as () => AutocompleteProvider;
+		},
 		sessionManager: {
 			getCwd: () => "workspace with spaces",
 			isPersisted: () => false,
@@ -41,6 +58,7 @@ function createContext() {
 		tabManager: { getAllTabs: () => [{ session }] },
 		isStartScreenVisible: vi.fn(() => true),
 		settingsManager: {
+			getEnableSkillCommands: () => false,
 			getGlobalSettings: () => ({ npmCommand: ["npm"] }),
 			getLastChangelogVersion: vi.fn((): string | undefined => undefined),
 			setLastChangelogVersion: vi.fn(),
@@ -81,6 +99,23 @@ function chooseYes(dialog: Component | undefined): void {
 }
 
 describe("Mana interactive update", () => {
+	it("suggests /update only on the start screen with a newer release", async () => {
+		const context = createContext();
+		const suggest = async () => {
+			const result = await context.createBaseAutocompleteProvider().getSuggestions(["/up"], 0, 3, {
+				signal: AbortSignal.timeout(1000),
+			});
+			return result?.items.some(({ label }) => label === "update") ?? false;
+		};
+		expect(await suggest()).toBe(false);
+		context.setManaUpdateAvailable(true);
+		expect(await suggest()).toBe(true);
+		context.showStartScreen = false;
+		expect(await suggest()).toBe(false);
+		context.showStartScreen = true;
+		context.setManaUpdateAvailable(false);
+		expect(await suggest()).toBe(false);
+	});
 	it("does not install if the user chooses No and consumes slash commands locally", async () => {
 		const context = createContext();
 		const setup = Object.getOwnPropertyDescriptor(InteractiveMode.prototype, "setupEditorSubmitHandler")?.value;
@@ -105,6 +140,7 @@ describe("Mana interactive update", () => {
 
 	it.each([true, false])("renders verified progress, then respects restart choice (%s)", async (restart) => {
 		const context = createContext();
+		context.setManaUpdateAvailable(true);
 		vi.mocked(runManaUpdate).mockImplementationOnce(async (_npm, progress) => {
 			progress({ percent: 40, message: "Installing v1.6.4" });
 			expect(context.getOverlay()?.render(50).join("\n")).toContain("40%");
@@ -115,6 +151,7 @@ describe("Mana interactive update", () => {
 		chooseYes(context.getOverlay());
 		await vi.waitFor(() => expect(context.getOverlay()?.render(60).join("\n")).toContain("Restart Mana now?"));
 		expect(context.ui.renderNow.mock.results[0]?.value?.join("\n")).toContain("100%");
+		expect(context.manaUpdateAvailable).toBe(false);
 		if (restart) chooseYes(context.getOverlay());
 		else context.getOverlay()?.handleInput?.("\x1b");
 		await pending;

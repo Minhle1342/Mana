@@ -103,7 +103,7 @@ import type {
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
-import { type ManaUpdateProgress, runManaUpdate } from "../../core/mana-self-update.ts";
+import { isManaUpdateAvailable, type ManaUpdateProgress, runManaUpdate } from "../../core/mana-self-update.ts";
 import { createCompactionSummaryMessage, createCustomMessage, stripContextNoteFrame } from "../../core/messages.ts";
 import {
 	defaultModelPerProvider,
@@ -672,6 +672,7 @@ export class InteractiveMode {
 	private lastEscapeTime = 0;
 	private changelogMarkdown: string | undefined = undefined;
 	private manaUpdateActive = false;
+	private manaUpdateAvailable: boolean | undefined;
 	private extensionChangelogUpdates: ExtensionChangelogUpdate[] = [];
 	private startupNoticesShown = false;
 	/** Last cache-warming notice, extended in place while it is the last chat line. */
@@ -951,7 +952,9 @@ export class InteractiveMode {
 
 	private createBaseAutocompleteProvider(): AutocompleteProvider {
 		// Define commands for autocomplete
-		const slashCommands: SlashCommand[] = BUILTIN_SLASH_COMMANDS.map((command) => ({
+		const slashCommands: SlashCommand[] = BUILTIN_SLASH_COMMANDS.filter(
+			(command) => command.name !== "update" || (this.manaUpdateAvailable && this.showStartScreen),
+		).map((command) => ({
 			name: command.name,
 			description: command.description,
 			...(command.argumentHint && { argumentHint: command.argumentHint }),
@@ -1018,7 +1021,7 @@ export class InteractiveMode {
 		}));
 
 		// Convert extension commands to SlashCommand format
-		const builtinCommandNames = new Set(slashCommands.map((c) => c.name));
+		const builtinCommandNames = new Set(BUILTIN_SLASH_COMMANDS.map((command) => command.name));
 		const extensionCommands: SlashCommand[] = this.session.extensionRunner
 			.getRegisteredCommands()
 			.filter((cmd) => !builtinCommandNames.has(cmd.name))
@@ -1249,7 +1252,11 @@ export class InteractiveMode {
 			theme: this.settingsManager.getBackgroundTheme(),
 		});
 		const startFooter = new Container();
-		startFooter.addChild(new ThemedText(() => `${theme.bold("/update")} ${theme.fg("muted", "update Mana")}`, 1, 0));
+		const updateHint = new ThemedText(() => `${theme.bold("/update")} ${theme.fg("muted", "update Mana")}`, 1, 0);
+		startFooter.addChild({
+			render: (width) => (this.manaUpdateAvailable ? updateHint.render(width) : []),
+			invalidate: () => updateHint.invalidate(),
+		});
 		startFooter.addChild(this.subagentStatus);
 		startFooter.addChild(this.footerContainer);
 		this.startScreen = new StartScreen({
@@ -1443,6 +1450,12 @@ export class InteractiveMode {
 
 		if (PACKAGE_NAME === "@minhle1342/mana") {
 			this.showManaReleaseNotes("startup");
+			void isManaUpdateAvailable(this.version).then((available) => {
+				// An explicit update may have completed while the startup check was pending.
+				if (available && this.manaUpdateAvailable === undefined && !this.isShuttingDown) {
+					this.setManaUpdateAvailable(true);
+				}
+			});
 		} else {
 			void checkForNewPiVersion(this.version).then((newRelease) => {
 				if (newRelease) this.showNewVersionNotification(newRelease);
@@ -1682,6 +1695,13 @@ export class InteractiveMode {
 		});
 	}
 
+	private setManaUpdateAvailable(available: boolean): void {
+		if (this.manaUpdateAvailable === available) return;
+		this.manaUpdateAvailable = available;
+		this.setupAutocompleteProvider();
+		this.ui.requestRender();
+	}
+
 	private async handleManaUpdate(): Promise<void> {
 		if (this.manaUpdateActive || this.isShuttingDown || this.ui.hasOverlay()) return;
 		if (!this.isStartScreenVisible()) {
@@ -1716,6 +1736,7 @@ export class InteractiveMode {
 				if (value.percent === 100) this.ui.renderNow();
 				else this.ui.requestRender();
 			}).finally(() => overlay.hide());
+			this.setManaUpdateAvailable(false);
 			if (result.kind === "up-to-date") {
 				this.showStatus("Mana is up to date.");
 				return;
@@ -3166,6 +3187,7 @@ export class InteractiveMode {
 		if (active === this.showStartScreen) return;
 		this.showStartScreen = active;
 		this.rebuildLayout();
+		if (this.manaUpdateAvailable) this.setupAutocompleteProvider();
 	}
 
 	/** Animate the shared backdrop only while a startup view is showing. */

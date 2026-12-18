@@ -18,7 +18,7 @@
 - Added optional user Markdown profiles to Durable `agents` run and spawn requests. Children keep their resolved settings across recovery.
 - Added optional `ownedFiles` to Durable and example Process subagents. Opted-in children run in retained detached Git worktrees, and concurrent batches reject overlapping file claims.
 - Added GPT-6.3 Astra to the OpenAI and OpenAI Codex model lists. The OpenAI list also includes three Healthcare configurations and GPT-6.2 Astra for Law for accounts with eligible API access.
-- Added `/update` to Mana's start screen for global npm installs, with confirmation, verified progress, and an optional restart. Mana shows release notes after an update; `/whatnew` reopens the installed version's notes.
+- Added `/update` to Mana's start screen for global npm installs. It appears only when npm reports a newer stable release, and offers confirmation, verified progress, and an optional restart. Mana shows release notes after an update; `/whatnew` reopens the installed version's notes.
 
 ### Changed
 
@@ -26,6 +26,7 @@
 - Dragging to select text in the fullscreen prompt editor copies it on mouse release when `fullscreenCopyOnSelect` is enabled.
 - In Contract tools mode, clicking `Using subagent…` opens live details without expanding other tools.
 - `/agents` previews the selected subagent's status and metadata beside the list, or below it on narrow terminals.
+- The subagent example now recommends automatic delegation only for parallel batches of at least two independent tasks, unless the user explicitly requests subagents.
 
 ### Fixed
 
@@ -38,6 +39,7 @@
 - Fixed transient status messages hiding the start screen before a conversation begins.
 - Fixed spurious collision warnings when a user or project prompt overrides a bundled prompt such as `/init`.
 - Fixed Radius's missing public default by using GLM-5.4. After login, Mana waits for the account catalog and still prefers `balanced` when available.
+- Corrected the npm README to install Mana rather than upstream Pi and explain how to make `mana.cmd` available on Windows.
 
 ### Removed
 

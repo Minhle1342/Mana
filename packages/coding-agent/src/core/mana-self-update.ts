@@ -34,6 +34,22 @@ export type ManaUpdateResult =
 	| { kind: "up-to-date"; version: string }
 	| { kind: "installed"; version: string; entrypoint: string };
 
+/** Checks the public npm dist-tag without invoking npm or touching the installation. */
+export async function isManaUpdateAvailable(currentVersion: string): Promise<boolean> {
+	if (process.env.PI_OFFLINE || process.env.PI_SKIP_VERSION_CHECK || !exactVersion(currentVersion)) return false;
+	try {
+		const response = await fetch(new URL(`${encodeURIComponent(PACKAGE_NAME)}/latest`, REGISTRY), {
+			signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+		});
+		if (!response.ok) return false;
+		const data: unknown = await response.json();
+		const latest = data && typeof data === "object" && "version" in data ? exactVersion(data.version) : undefined;
+		return !!latest && !prerelease(latest) && gt(latest, currentVersion);
+	} catch {
+		return false;
+	}
+}
+
 export async function runManaUpdate(
 	npmCommand: readonly string[] | undefined,
 	onProgress: (progress: ManaUpdateProgress) => void,

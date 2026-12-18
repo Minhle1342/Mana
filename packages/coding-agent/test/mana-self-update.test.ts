@@ -12,7 +12,32 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ManaUpdateProgress, runManaUpdate } from "../src/core/mana-self-update.ts";
+import { isManaUpdateAvailable, type ManaUpdateProgress, runManaUpdate } from "../src/core/mana-self-update.ts";
+
+describe("Mana update discovery", () => {
+	it.each([
+		["1.1.0", true],
+		["1.0.0", false],
+		["0.9.0", false],
+		["2.0.0-beta.1", false],
+		["not a version", false],
+	])("only advertises a newer stable npm version (%s)", async (version, available) => {
+		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ version }));
+		await expect(isManaUpdateAvailable("1.0.0")).resolves.toBe(available);
+		expect(fetch.mock.calls[0]?.[0].toString()).toBe("https://registry.npmjs.org/%40minhle1342%2Fmana/latest");
+		expect(existsSync(join(prefix, "commands.jsonl"))).toBe(false);
+	});
+
+	it("keeps the update hidden offline or when npm cannot answer", async () => {
+		const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network unavailable"));
+		vi.stubEnv("PI_OFFLINE", "1");
+		await expect(isManaUpdateAvailable("1.0.0")).resolves.toBe(false);
+		expect(fetch).not.toHaveBeenCalled();
+		vi.stubEnv("PI_OFFLINE", undefined);
+		await expect(isManaUpdateAvailable("1.0.0")).resolves.toBe(false);
+		expect(fetch).toHaveBeenCalledOnce();
+	});
+});
 
 const PACKAGE = "@minhle1342/mana";
 const ORIGINAL_ENTRY = process.argv[1];
@@ -71,6 +96,7 @@ beforeEach(() => {
 	writeFileSync(entrypoint, 'console.log("1.0.0");\n');
 	process.argv[1] = entrypoint;
 	vi.stubEnv("PI_OFFLINE", undefined);
+	vi.stubEnv("PI_SKIP_VERSION_CHECK", undefined);
 	vi.stubEnv("PI_PACKAGE_DIR", fixture);
 	phases = [];
 });

@@ -6,6 +6,8 @@ For native Windows setup, read [Windows Setup](windows.md). For Android, read [T
 
 ## 1. Install Pi
 
+If you want **Mana**, install `@minhle1342/mana` and use the `mana` command. See [Getting started with Mana](../README.md#getting-started) for installation and Windows troubleshooting. The commands below install upstream **Pi**.
+
 Install Pi with the installer on macOS, Linux, or Windows:
 
 ```bash tab="macOS / Linux"

@@ -837,7 +837,7 @@ export default function (pi: ExtensionAPI) {
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 		].join(" "),
 		promptGuidelines: [
-			"Proactively use the subagent tool for independent parts of a task to finish faster; do not wait for the user to ask. Keep small or coupled work in this conversation.",
+			"Unless the user explicitly asks you to use subagents, call the subagent tool only when the task has at least two substantive, independent parts that can be assigned to different subagents in one parallel batch. Otherwise, do the work yourself; do not delegate to just one subagent or invent work to fill a batch.",
 		],
 		parameters: SubagentParams,
 
