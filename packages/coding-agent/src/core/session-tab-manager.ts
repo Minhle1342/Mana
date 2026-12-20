@@ -20,6 +20,7 @@ import type { TabLayout } from "./tab-state.ts";
 export interface TabSlot {
 	id: string;
 	name: string;
+	editorDraft?: string;
 	readonly cwd: string;
 	readonly session: AgentSession;
 	readonly runtime: AgentSessionRuntime;

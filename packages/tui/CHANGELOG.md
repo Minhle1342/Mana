@@ -4,8 +4,9 @@
 
 ### Added
 
-- Added `Editor.insertImageMarker()`: the editor shows a compact `[Image #n]` marker and expands it to the image file path in `getExpandedText()` and on submit.
+- Added `Editor.insertImageMarker()`: the editor shows a compact `[Image #n]` marker and expands it to the image file path in `getExpandedText()` and on submit. `formatImageMarker()` exposes the same label for other UI surfaces.
 - Exposed `TuiAltScreen.copyTextToClipboard()` so custom editors can use the fullscreen clipboard path and show the copy result.
+- Added `Editor.resetText()` to replace an editor buffer without retaining undo or redo entries from the previous buffer.
 
 ## [1.6.1] - 2026-12-08
 

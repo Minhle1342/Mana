@@ -32,6 +32,8 @@
 ### Fixed
 
 - Fixed MCP auto-activation ignoring explicit `--tools -name` removals.
+- Fixed `/resume` leaving the previous tab label instead of showing the resumed session's saved name.
+- Fixed unsent editor drafts carrying over between tabs. Each open tab keeps its own draft until it is closed.
 - Fixed image labels being reused by separate messages with identical text.
 - Fixed `/whatnew` in source checkouts to read published Mana notes without modifying the workspace changelog's released sections.
 - Fixed automatic tab naming when an extension replaces the system prompt or a model omits the title tag. Untitled tabs fall back to a short label derived from the starting message, using the typed command instead of its expanded template and the text of a custom message instead of its type.

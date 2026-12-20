@@ -1,5 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai";
-import { Container } from "@earendil-works/pi-tui";
+import { Container, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import type { SessionEntry } from "../src/core/session-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
@@ -7,7 +7,7 @@ import { getMarkdownTheme, initTheme } from "../src/modes/interactive/theme/them
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 describe("InteractiveMode compaction events", () => {
-	test("keeps one animated preview and does not remount it on a late chunk after stop", () => {
+	test("centers the animated preview and does not remount it on a late chunk after stop", () => {
 		initTheme("dark");
 		const mode = Object.create(InteractiveMode.prototype) as InteractiveMode;
 		const chatContainer = new Container();
@@ -23,7 +23,7 @@ describe("InteractiveMode compaction events", () => {
 			ui: { requestRender },
 			outputPad: 0,
 			getMarkdownThemeWithSettings: getMarkdownTheme,
-			workingIndicatorOptions: { frames: ["⠋", "⠙"], intervalMs: 100 },
+			workingIndicatorOptions: { frames: ["⠋", "界"], intervalMs: 100 },
 			themeController: { disableAutoSync() {} },
 			footer: { dispose() {} },
 			footerDataProvider: { dispose() {} },
@@ -35,17 +35,22 @@ describe("InteractiveMode compaction events", () => {
 		});
 		Reflect.get(mode, "setupTabListeners").call(mode, slot);
 		const updatePreview = slot.session.subscribe.mock.calls[0][1]!;
-		const render = () => stripAnsi(chatContainer.render(120).join("\n"));
+		const render = (width = 40) => chatContainer.render(width).map(stripAnsi);
 		vi.useFakeTimers();
 		try {
 			updatePreview("First chunk");
-			expect(render().split("\n")[1]).toBe("[⠋ Compacting]");
-			expect(render()).toContain("First chunk");
+			expect(render().slice(1)).toEqual([
+				"───────────[⠋] Compacting...────────────",
+				`${" ".repeat(14)}First chunk`,
+			]);
 			vi.advanceTimersByTime(100);
 			updatePreview("First chunk and more text");
-			expect(render().split("\n")[1]).toBe("[⠙ Compacting]");
+			expect(render().slice(1)).toEqual([
+				"───────────[界] Compacting...───────────",
+				`${" ".repeat(7)}First chunk and more text`,
+			]);
+			expect(render(8).every((line) => visibleWidth(line) <= 8)).toBe(true);
 			expect(chatContainer.children).toHaveLength(1);
-			expect(render()).toContain("First chunk and more text");
 			mode.stop("transcript");
 			expect(chatContainer.children).toHaveLength(0);
 			requestRender.mockClear();

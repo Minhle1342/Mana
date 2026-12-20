@@ -1416,6 +1416,13 @@ export class Editor implements Component, Focusable {
 		this.setTextInternal(normalized);
 	}
 
+	/** Replace the buffer without keeping undo or redo entries from the previous buffer. */
+	resetText(text: string): void {
+		this.setText(text);
+		this.undoStack.clear();
+		this.redoStack.clear();
+	}
+
 	/**
 	 * Insert text at the current cursor position.
 	 * Used for programmatic insertion (e.g., clipboard image markers).

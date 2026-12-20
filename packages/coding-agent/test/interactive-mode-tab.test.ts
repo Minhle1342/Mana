@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TaskId } from "@earendil-works/pi-durable";
-import { Container, type TuiMouseEvent, VStack } from "@earendil-works/pi-tui";
+import { Container, Editor, type TUI, type TuiMouseEvent, VStack } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
@@ -15,7 +15,7 @@ import { createChatViewport } from "../src/modes/interactive/chat-viewport.ts";
 import { SubagentStatus } from "../src/modes/interactive/components/subagent-status.ts";
 import { TabBar } from "../src/modes/interactive/components/tab-bar.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { getEditorTheme, initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 type InteractiveModeTabContext = {
 	tabManager: {
@@ -61,6 +61,7 @@ type InteractiveModeTabContext = {
 	footer: { invalidate: () => void };
 	programStatus: { handleEvent: (event: unknown) => void; reset: () => void };
 	defaultEditor: { onEscape?: () => void };
+	editor: Editor;
 	statusContainer: Container;
 	activeStatusIndicator: StatusIndicatorFixture | undefined;
 	activeWorkingIndicatorEmbedded: boolean;
@@ -110,6 +111,10 @@ type TabRetryUiStateFixture = {
 };
 
 const prototype = InteractiveMode.prototype as unknown as InteractiveModeTabContext;
+
+function createDraftEditor(): Editor {
+	return new Editor({ requestRender: () => {} } as TUI, getEditorTheme());
+}
 
 /** An extension source with no published children, as a fresh session starts. */
 function emptySubagentSource(): ReadonlySubagentSource {
@@ -716,6 +721,7 @@ describe("InteractiveMode auto-retry across tabs", () => {
 		];
 		const active = { id: "tab-1" };
 		const mainEscape = vi.fn();
+		const editor = Object.assign(createDraftEditor(), { onEscape: mainEscape as (() => void) | undefined });
 		const showStatusIndicator = vi.fn();
 
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
@@ -742,7 +748,9 @@ describe("InteractiveMode auto-retry across tabs", () => {
 				getTab: (id: string) => tabs.find((tab) => tab.id === id),
 				renameTab: () => true,
 			},
-			defaultEditor: { onEscape: mainEscape as (() => void) | undefined },
+			defaultEditor: editor,
+			editor,
+			editorTab: tabs[0],
 			pendingTools: new Map(),
 			footer: { invalidate: () => {} },
 			programStatus: { handleEvent: () => {}, reset: () => {} },
@@ -890,10 +898,41 @@ describe("InteractiveMode auto-retry across tabs", () => {
 		expect(context.activeStatusIndicator).toBeUndefined();
 	});
 
-	it("re-attaches tab listeners to a tab's replacement session", async () => {
+	it("keeps each tab's draft separate when switching and closing tabs", async () => {
+		const { context } = createRetryContext();
+		const { editor } = context;
+		editor.setText("Draft A\nsecond line");
+		editor.insertImageMarker("/tmp/image.png");
+		const draftA = editor.getExpandedText();
+
+		await prototype.switchTab.call(context, "tab-2");
+		expect(editor.getText()).toBe("");
+		editor.handleInput("\x1b[45;5u"); // Undo must not retrieve tab A's buffer.
+		expect(editor.getText()).toBe("");
+		editor.setText("Draft B");
+
+		await prototype.switchTab.call(context, "tab-1");
+		expect(editor.getExpandedText()).toBe(draftA);
+		await Promise.all([prototype.switchTab.call(context, "tab-2"), prototype.switchTab.call(context, "tab-1")]);
+		expect(editor.getExpandedText()).toBe(draftA);
+		await prototype.switchTab.call(context, "tab-2");
+		expect(editor.getText()).toBe("Draft B");
+		editor.onSubmit = vi.fn();
+		editor.handleInput("\r");
+		expect(editor.onSubmit).toHaveBeenCalledWith("Draft B");
+		expect(editor.getText()).toBe("");
+
+		await prototype.closeTab.call(context, "tab-2");
+		expect(editor.getExpandedText()).toBe(draftA);
+	});
+
+	it("uses the replacement session's saved name on the originating tab", async () => {
 		const { context, tabs, holders } = createRetryContext();
-		prototype.configureTabRuntime.call(context, tabs[0].runtime, "tab-1");
-		const setRebindSession = (tabs[0].runtime as unknown as { setRebindSession: ReturnType<typeof vi.fn> })
+		const renameTab = vi.spyOn(context.tabManager, "renameTab");
+		const requestRender = vi.spyOn(context.ui, "requestRender");
+		tabs[1].isCustomNamed = true;
+		prototype.configureTabRuntime.call(context, tabs[1].runtime, "tab-2");
+		const setRebindSession = (tabs[1].runtime as unknown as { setRebindSession: ReturnType<typeof vi.fn> })
 			.setRebindSession;
 		const rebind = setRebindSession.mock.calls[0][0] as (session: unknown) => Promise<void>;
 
@@ -902,10 +941,12 @@ describe("InteractiveMode auto-retry across tabs", () => {
 			subscribe: vi.fn(() => () => {}),
 			sessionManager: { getSessionName: () => "replacement" },
 		};
-		holders[0].session = replacement;
+		holders[1].session = replacement;
 		await rebind(replacement);
 
 		expect(replacement.subscribe).toHaveBeenCalledTimes(1);
+		expect(renameTab).toHaveBeenCalledExactlyOnceWith("tab-2", "replacement", false);
+		expect(requestRender).toHaveBeenCalledTimes(1);
 	});
 });
 
@@ -1149,8 +1190,11 @@ describe("InteractiveMode tab state persistence", () => {
 
 	it("rebinds without rendering while a restore is in progress", async () => {
 		const rebindCurrentSession = vi.fn(async () => {});
+		const editor = createDraftEditor();
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
 			isRestoringTabs: true,
+			defaultEditor: editor,
+			editor,
 			tabManager: {
 				getActiveTab: () => createMockTab("tab-2", "Tab 2"),
 				switchTab: async () => true,
@@ -1354,6 +1398,7 @@ describe("InteractiveMode subagent views across tabs", () => {
 		const show = vi.fn() as unknown as ShowSpy;
 		const requestRender = vi.fn();
 		const renderCurrentSessionState = vi.fn();
+		const editor = createDraftEditor();
 
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
 			tabManager: {
@@ -1366,6 +1411,8 @@ describe("InteractiveMode subagent views across tabs", () => {
 					return true;
 				},
 			},
+			defaultEditor: editor,
+			editor,
 			subagentStatus: new SubagentStatus(() => {}),
 			ui: { requestRender },
 			chatContainer: new Container(),
@@ -1654,6 +1701,7 @@ describe("InteractiveMode working indicator across tabs", () => {
 		const hostRecord = host as unknown as Record<string, unknown>;
 		for (const name of [
 			"switchTab",
+			"showTabDraft",
 			"rebindCurrentSession",
 			"renderCurrentSessionState",
 			"createStreamingComponent",
@@ -1855,6 +1903,7 @@ describe("InteractiveMode compaction and btw indicators across tabs", () => {
 		const hostRecord = host as unknown as Record<string, unknown>;
 		for (const name of [
 			"switchTab",
+			"showTabDraft",
 			"rebindCurrentSession",
 			"renderCurrentSessionState",
 			"createStreamingComponent",

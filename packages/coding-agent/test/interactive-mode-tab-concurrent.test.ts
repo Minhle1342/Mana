@@ -186,6 +186,7 @@ describe("InteractiveMode concurrent tabs with two real streaming sessions", () 
 				onCtrlD: undefined,
 				onChange: undefined,
 				onPasteImage: undefined,
+				resetText: () => {},
 				getText: () => "",
 				setText: () => {},
 				addToHistory: () => {},
@@ -219,6 +220,7 @@ describe("InteractiveMode concurrent tabs with two real streaming sessions", () 
 		const proto = InteractiveMode.prototype as unknown as Record<string, unknown>;
 		for (const name of [
 			"switchTab",
+			"showTabDraft",
 			"rebindCurrentSession",
 			"subscribeToAgent",
 			"setupTabListeners",

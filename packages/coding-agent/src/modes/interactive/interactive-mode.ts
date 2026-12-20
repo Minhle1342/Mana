@@ -51,6 +51,7 @@ import {
 	TuiMainScreen,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
+	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
@@ -251,6 +252,7 @@ interface Expandable {
 }
 
 interface ActiveEditor extends EditorComponent {
+	resetText?(text: string): void;
 	getCursor?(): { line: number; col: number };
 	setBtwStatusIndicator?(indicator: StatusIndicator | undefined): void;
 }
@@ -619,6 +621,7 @@ export class InteractiveMode {
 	/** True while reopening saved tabs: rebinds must not render per tab, and nothing is saved yet. */
 	private isRestoringTabs = false;
 	private tabSelection?: symbol;
+	private editorTab?: TabSlot;
 	private tabBar?: TabBar;
 	private renderer: TuiMainScreen | TuiAltScreen;
 	private ui: TUI;
@@ -840,6 +843,7 @@ export class InteractiveMode {
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.configureTabRuntime(runtimeHost, "tab-1");
 		const firstTab = this.tabManager.getActiveTab();
+		this.editorTab = firstTab;
 		if (firstTab) {
 			this.setupTabListeners(firstTab);
 		}
@@ -2708,6 +2712,14 @@ export class InteractiveMode {
 			// tab still reports its retry lifecycle.
 			const slot = this.tabManager?.getTab(tabId);
 			if (slot) this.setupTabListeners(slot);
+			// A session's saved name is already loaded and won't emit session_info_changed.
+			const sessionName = newSession.sessionManager.getSessionName();
+			const renamed =
+				slot &&
+				!this.isRestoringTabs &&
+				sessionName &&
+				sessionName !== slot.name &&
+				this.tabManager.renameTab(slot.id, sessionName, false);
 			if (this.tabManager?.getActiveTab()?.runtime === runtime) {
 				// While restoring, init() renders once after every tab exists instead of once per tab.
 				await this.rebindCurrentSession({ renderBeforeBind: !this.isRestoringTabs });
@@ -2718,6 +2730,10 @@ export class InteractiveMode {
 			}
 			// `/cd`, `/new`, and `/resume` replace the session behind a tab: its cwd and file moved.
 			this.saveTabState();
+			if (renamed) {
+				this.refreshTabBar();
+				this.ui.requestRender();
+			}
 		});
 	}
 
@@ -2819,19 +2835,32 @@ export class InteractiveMode {
 		}
 	}
 
+	private showTabDraft(tab: TabSlot): void {
+		if (this.editorTab === tab) return;
+		// The editor can still show the outgoing tab after the manager selects the next one.
+		if (this.editorTab) this.editorTab.editorDraft = this.editor.getExpandedText?.() ?? this.editor.getText();
+		this.editorTab = tab;
+		const draft = tab.editorDraft ?? "";
+		if (this.defaultEditor !== this.editor) this.defaultEditor.resetText(draft);
+		if (this.editor.resetText) this.editor.resetText(draft);
+		else this.editor.setText(draft);
+	}
+
 	/** Switch the UI to render another tab's session. */
 	private async switchTab(id: string): Promise<void> {
 		const previous = this.tabManager.getActiveTab();
 		const switched = await this.tabManager.switchTab(id);
 		if (!switched) return;
 		if (previous) this.detachTabRetryUi(previous.id);
-		if (this.tabManager.getActiveTab()?.id !== id) return;
+		const next = this.tabManager.getActiveTab();
+		if (next?.id !== id) return;
 		const selection = Symbol();
 		this.tabSelection = selection;
+		this.showTabDraft(next);
 		await this.rebindCurrentSession({ renderBeforeBind: !this.isRestoringTabs });
 		if (this.tabSelection !== selection) return;
-		const next = this.tabManager.getActiveTab();
-		if (next) this.attachTabRetryUi(next);
+		const active = this.tabManager.getActiveTab();
+		if (active) this.attachTabRetryUi(active);
 		this.saveTabState();
 		this.refreshTabBar();
 		this.ui.requestRender();
@@ -2877,6 +2906,7 @@ export class InteractiveMode {
 		if (wasActive && this.tabSelection === selection) {
 			const active = this.tabManager.getActiveTab();
 			if (active) {
+				this.showTabDraft(active);
 				await this.rebindCurrentSession({ renderBeforeBind: true });
 			}
 		}
@@ -4217,6 +4247,7 @@ export class InteractiveMode {
 			blocked?: BlockedStatus;
 		},
 	): Promise<T> {
+		const tab = this.editorTab;
 		const savedText = this.editor.getExpandedText?.() ?? this.editor.getText();
 		const isOverlay = options?.overlay ?? false;
 
@@ -4230,7 +4261,7 @@ export class InteractiveMode {
 
 			const restoreEditor = () => {
 				if (component) this.removeExtensionDialog(component);
-				this.editor.setText(savedText);
+				if (this.editorTab === tab) this.editor.setText(savedText);
 				this.ui.requestRender();
 			};
 
@@ -4816,14 +4847,33 @@ export class InteractiveMode {
 
 		if (!this.compactionPreview) {
 			const container = new Container();
-			const indicator = new WorkingStatusIndicator(this.ui, "Compacting", this.workingIndicatorOptions);
+			const indicator = new WorkingStatusIndicator(this.ui, "", this.workingIndicatorOptions);
+			const markdown = new Markdown("", 0, 0, this.getMarkdownThemeWithSettings());
 			container.addChild(new Spacer(1));
 			container.addChild({
-				render: (width) => (width >= 2 ? [`[${indicator.renderInBorder(width - 2)}]`] : []),
-				invalidate: () => indicator.invalidate(),
+				render: (width) => {
+					if (width < 1) return [];
+					const spinner = indicator.renderSpinnerInBorder(width);
+					const label = truncateToWidth(
+						`${spinner ? `[${spinner}] ` : ""}${theme.fg("muted", "Compacting...")}`,
+						width,
+						"",
+					);
+					const remaining = width - visibleWidth(label);
+					const start = Math.floor(remaining / 2);
+					const startLine = theme.fg("border", "─".repeat(start));
+					const endLine = theme.fg("border", "─".repeat(remaining - start));
+
+					const lines = markdown.render(Math.max(1, width - this.outputPad * 2)).map((line) => line.trimEnd());
+					const bodyWidth = lines.reduce((max, line) => Math.max(max, visibleWidth(line)), 0);
+					const indent = " ".repeat(Math.max(0, Math.floor((width - bodyWidth) / 2)));
+					return [startLine + label + endLine, ...lines.map((line) => (line ? indent + line : ""))];
+				},
+				invalidate: () => {
+					indicator.invalidate();
+					markdown.invalidate();
+				},
 			});
-			const markdown = new Markdown("", this.outputPad, 0, this.getMarkdownThemeWithSettings());
-			container.addChild(markdown);
 			this.compactionPreview = { container, indicator, markdown };
 		}
 		const { container, markdown } = this.compactionPreview;
