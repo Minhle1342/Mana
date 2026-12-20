@@ -31,9 +31,11 @@ describe("extractImagePaths", () => {
 		assert.equal(found[0]!.filePath, String.raw`C:\repo\shots\a.png`);
 	});
 
-	test("ignores non-images and dedupes repeats", () => {
-		const found = extractImagePaths("notes.txt shots/a.png shots/a.png", CWD);
-		assert.equal(found.length, 1);
-		assert.equal(found[0]!.raw, "shots/a.png");
+	test("ignores non-images and records both positions without consuming punctuation", () => {
+		const found = extractImagePaths("notes.txt shots/a.png, shots/a.png.", CWD);
+		assert.deepEqual(found.map(({ start, raw }) => [start, raw]), [
+			[10, "shots/a.png"],
+			[23, "shots/a.png"],
+		]);
 	});
 });

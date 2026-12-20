@@ -7,11 +7,12 @@ export function createMarkdownTransform(
 	transformers: readonly MarkdownTransformer[],
 	messageId?: string,
 	timestamp?: string,
+	userMessageTimestamp?: number,
 ): (markdown: string, availableWidth: number) => string {
 	return (markdown, availableWidth) =>
 		applyMarkdownTransformers(
 			markdown,
-			{ messageType, isStreaming: isStreaming(), availableWidth, messageId, timestamp },
+			{ messageType, isStreaming: isStreaming(), availableWidth, messageId, timestamp, userMessageTimestamp },
 			transformers,
 		);
 }

@@ -2,7 +2,8 @@ import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 
 export type DetectedImagePath = {
-	/** Exact editor substring, used as the tracking/matching key. */
+	/** Offset and exact text of the path, including quotes but excluding punctuation. */
+	start: number;
 	raw: string;
 	/** Resolved absolute path used to read the file. */
 	filePath: string;
@@ -30,7 +31,6 @@ function toFilePath(value: string, cwd: string): string {
  */
 export function extractImagePaths(text: string, cwd: string): DetectedImagePath[] {
 	const detected: DetectedImagePath[] = [];
-	const seen = new Set<string>();
 	let i = 0;
 	while (i < text.length) {
 		while (i < text.length && /\s/.test(text[i]!)) i++;
@@ -52,12 +52,10 @@ export function extractImagePaths(text: string, cwd: string): DetectedImagePath[
 				}
 			}
 		}
-		const raw = text.slice(start, i);
-		const value = raw.replace(/^["']|["']$/g, "").replace(/[.,;]+$/, "");
+		const raw = text.slice(start, i).replace(/[.,;]+$/, "");
+		const value = raw.replace(/^["']|["']$/g, "");
 		if (!isImageValue(value)) continue;
-		if (seen.has(raw)) continue;
-		seen.add(raw);
-		detected.push({ raw, filePath: toFilePath(value, cwd) });
+		detected.push({ start, raw, filePath: toFilePath(value, cwd) });
 	}
 	return detected;
 }

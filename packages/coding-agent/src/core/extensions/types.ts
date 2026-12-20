@@ -1578,6 +1578,8 @@ export interface MarkdownTransformContext {
 	messageId?: string;
 	/** Persisted session-entry ISO timestamp. Undefined for live messages or live rendering; available when rendering from persisted session entries. */
 	timestamp?: string;
+	/** Creation time of the underlying user message in Unix milliseconds, including live rendering. */
+	userMessageTimestamp?: number;
 }
 
 export type MarkdownTransformer = (markdown: string, context: MarkdownTransformContext) => string;

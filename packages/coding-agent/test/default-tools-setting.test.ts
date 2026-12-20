@@ -9,6 +9,8 @@ import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { type CreateAgentSessionOptions, createAgentSession, type InlineExtension } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { createCodemodeExtension } from "../src/extensions/codemode/index.ts";
+import { createMcpExtension } from "../src/extensions/mcp/index.ts";
 
 type ToolOptions = Pick<CreateAgentSessionOptions, "tools" | "excludeTools" | "noTools" | "customTools">;
 
@@ -189,6 +191,30 @@ describe("defaultTools setting", () => {
 		const toolLess = await createSession(["read"], { noTools: "all", tools: ["+inactive_tool"] }, [inactiveTool]);
 		expect(toolLess.getActiveToolNames()).toEqual(["inactive_tool"]);
 		toolLess.dispose();
+	});
+
+	it("keeps explicitly removed Codemode off when MCP binds", async () => {
+		const session = await createSession(["read", "codemode"], { tools: ["-codemode"] }, [
+			createCodemodeExtension(),
+			createMcpExtension({
+				loadConfig: () => ({
+					servers: [
+						{ name: "fixture", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
+					],
+					errors: [],
+				}),
+				createTransport: () => {
+					throw new Error("offline fixture");
+				},
+			}),
+		]);
+		try {
+			await session.bindExtensions({});
+			expect(session.getActiveToolNames()).toEqual(["read"]);
+			expect(session.getAllTools().map((tool) => tool.name)).not.toContain("codemode");
+		} finally {
+			session.dispose();
+		}
 	});
 
 	it("rejects invalid tool modifier options", async () => {

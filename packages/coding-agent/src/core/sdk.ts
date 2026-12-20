@@ -295,7 +295,13 @@ export async function createAgentSession(
 			? selectedToolNames
 			: undefined
 		: (options.tools ?? (options.noTools === "all" ? [] : undefined));
-	const excludedToolNames = options.excludeTools;
+	// An explicit removal also prevents extensions from activating the tool later.
+	const removedToolNames = toolModifiers
+		?.filter((entry) => entry.startsWith("-") && !selectedToolNames?.includes(entry.slice(1)))
+		.map((entry) => entry.slice(1));
+	const excludedToolNames = removedToolNames?.length
+		? [...(options.excludeTools ?? []), ...removedToolNames]
+		: options.excludeTools;
 	const isExcludedTool = excludedToolNames ? createToolNameMatcher(excludedToolNames) : undefined;
 	const initialActiveToolNames = (selectedToolNames ?? defaultToolNames).filter((name) => !isExcludedTool?.(name));
 

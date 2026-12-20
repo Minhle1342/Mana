@@ -320,6 +320,11 @@ function visibleLineBudget(rows: number): number {
 	return Math.max(1, Math.min(rows - 2, Math.max(5, Math.floor(rows * 0.3))));
 }
 
+/** Label for an image attachment in the editor or transcript. */
+export function formatImageMarker(number: number): string {
+	return `[Image #${number}]`;
+}
+
 export class Editor implements Component, Focusable {
 	private state: EditorState = {
 		lines: [""],
@@ -1437,7 +1442,7 @@ export class Editor implements Component, Focusable {
 		const after = line[this.state.cursorCol] ?? "";
 		const leadingSpace = before && !/\s/.test(before) ? " " : "";
 		const trailingSpace = !after || !/\s/.test(after) ? " " : "";
-		this.insertTextAtCursor(`${leadingSpace}[Image #${this.imageCounter}]${trailingSpace}`);
+		this.insertTextAtCursor(`${leadingSpace}${formatImageMarker(this.imageCounter)}${trailingSpace}`);
 	}
 
 	/**

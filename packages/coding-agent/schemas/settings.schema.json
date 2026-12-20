@@ -631,6 +631,11 @@
     "codemode": {
       "type": "object",
       "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the codemode tool can be active.",
+          "default": true
+        },
         "mode": {
           "anyOf": [
             {

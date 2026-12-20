@@ -1,6 +1,6 @@
 import { type AutocompleteProvider, type Component, setKeybindings } from "@earendil-works/pi-tui";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { VERSION } from "../src/config.ts";
+import { getChangelogPath, VERSION } from "../src/config.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { runManaUpdate } from "../src/core/mana-self-update.ts";
 import { ReleaseDialog } from "../src/modes/interactive/components/release-dialog.ts";
@@ -183,13 +183,14 @@ describe("Mana interactive update", () => {
 });
 
 describe("Mana release notes", () => {
-	it("shows upgrade notes once and reopens the installed version without changing the watermark", () => {
+	it("shows installed upgrade notes once and opens the latest local release without changing the watermark", () => {
 		const context = createContext();
 		const [major, minor, patch] = VERSION.split(".").map(Number);
-		vi.mocked(changelog.parseChangelog).mockReturnValue([
-			{ major, minor, patch: patch + 1, content: "Future notes" },
-			{ major, minor, patch, content: "Installed notes" },
-		]);
+		vi.mocked(changelog.parseChangelog).mockImplementation((file) =>
+			file === getChangelogPath()
+				? [{ major, minor, patch, content: "Installed notes" }]
+				: [{ major, minor, patch: patch + 1, content: "Future notes" }],
+		);
 		context.settingsManager.getLastChangelogVersion.mockReturnValue("0.0.0");
 		context.showManaReleaseNotes("startup");
 		expect(context.getOverlay()?.render(60).join("\n")).toContain("Installed notes");
@@ -200,7 +201,9 @@ describe("Mana release notes", () => {
 		context.showManaReleaseNotes("startup");
 		expect(context.getOverlay()).toBeUndefined();
 		context.showManaReleaseNotes("command");
-		expect(context.getOverlay()?.render(60).join("\n")).toContain("Installed notes");
+		const notes = context.getOverlay()?.render(60).join("\n");
+		expect(notes).toContain(`Mana v${major}.${minor}.${patch + 1}`);
+		expect(notes).toContain("Future notes");
 		expect(context.settingsManager.setLastChangelogVersion).toHaveBeenCalledOnce();
 	});
 });

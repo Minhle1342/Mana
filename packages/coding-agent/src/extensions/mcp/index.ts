@@ -514,7 +514,14 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const hasToolSearch = hasReachingTool(TOOL_SEARCH_TOOL_NAME);
 			const active = pi.getActiveTools();
 			const activate: string[] = [];
-			if (needsCodemode && hasCodemode && autoEnableCodemode && !active.includes(CODEMODE_TOOL_NAME)) {
+			const codemodeEnabled = pi.getSettings().codemode?.enabled !== false;
+			if (
+				needsCodemode &&
+				hasCodemode &&
+				autoEnableCodemode &&
+				codemodeEnabled &&
+				!active.includes(CODEMODE_TOOL_NAME)
+			) {
 				activate.push(CODEMODE_TOOL_NAME);
 			}
 			if (needsToolSearch && hasToolSearch && !active.includes(TOOL_SEARCH_TOOL_NAME)) {
@@ -526,7 +533,11 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			if (hasToolSearch && reachable.includes(TOOL_SEARCH_TOOL_NAME)) return;
 			if (warnedUnreachable) return;
 			warnedUnreachable = true;
-			const reason = needsCodemode && hasCodemode && !autoEnableCodemode ? " (autoEnableCodemode is false)" : "";
+			const reason = !codemodeEnabled
+				? " (codemode is off)"
+				: needsCodemode && hasCodemode && !autoEnableCodemode
+					? " (autoEnableCodemode is false)"
+					: "";
 			ctx.ui.notify(
 				`MCP tools are only reachable from the codemode or tool_search tool, but neither is active${reason}; they cannot be called.`,
 				"warning",

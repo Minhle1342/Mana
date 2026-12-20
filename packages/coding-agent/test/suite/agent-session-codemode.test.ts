@@ -141,6 +141,26 @@ describe("AgentSession codemode tool", () => {
 		return harness;
 	}
 
+	it("activates Codemode by default and respects Off across tool loadout changes and reload", async () => {
+		const harness = await createHarness({ extensionFactories: [createCodemodeExtension()] });
+		harnesses.push(harness);
+		const { session, settingsManager } = harness;
+		const initialTools = session.getActiveToolNames();
+		expect(initialTools).toContain("codemode");
+		const directTools = initialTools.filter((name) => name !== "codemode");
+
+		settingsManager.setCodemodeEnabled(false);
+		session.setActiveToolsByName(initialTools);
+		expect(session.getActiveToolNames()).toEqual(directTools);
+		await session.reload();
+		expect(settingsManager.getCodemodeEnabled()).toBe(false);
+		expect(session.getActiveToolNames()).toEqual(directTools);
+
+		settingsManager.setCodemodeEnabled(true);
+		session.setActiveToolsByName(initialTools);
+		expect(session.getActiveToolNames()).toEqual(initialTools);
+	});
+
 	it("presents callable tools per codemode.mode", async () => {
 		const harness = await setup();
 		const description = (name: string) =>

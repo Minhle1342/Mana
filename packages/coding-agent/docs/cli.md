@@ -127,7 +127,7 @@ See [Settings](settings.md#tools) for configuring the default tool selection.
 - `-nt`, `--no-tools`<br>
   Starts with all built-in, extension, custom, and MCP tools disabled.
 
-Default enabled tools are `read`, `bash`, `edit`, and `write`, unless `defaultTools` changes them. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +codemode,-write` keeps the other default tools, enables `codemode`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
+Default enabled tools are `read`, `bash`, `edit`, `write`, and `codemode`, unless `defaultTools` changes them. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools -codemode,-write` keeps the other default tools, disables `codemode` and `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
 
 <a id="mcp-tools"></a>
 
@@ -150,7 +150,7 @@ The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `re
 | `find` | Find paths using glob patterns |
 | `ls` | List directory contents |
 
-Built-in extensions add four more tools. `codemode` and `tool_search` are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)), and naming one in `--tools` or `defaultTools` enables it. `web_search` and `web_fetch` are on by default: neither needs a credential, and each talks only to the endpoint named in the call, plus whatever `web_fetch` is redirected to. Remove one with `--tools -<tool>`, `--exclude-tools <tool>`, or `-builtin:<extension>`, for example `-builtin:web-fetch`.
+Built-in extensions add four more tools. `codemode` is on by default. `tool_search` is off unless selected or enabled by the MCP extension (see [MCP](mcp.md#control-tool-exposure)). `web_search` and `web_fetch` are on by default: neither needs a credential, and each talks only to the endpoint named in the call, plus whatever `web_fetch` is redirected to. Remove one with `--tools -<tool>`, `--exclude-tools <tool>`, or `-builtin:<extension>`, for example `-builtin:web-fetch`.
 
 | Built-in extension | Purpose |
 |---|---|
@@ -161,19 +161,7 @@ Built-in extensions add four more tools. `codemode` and `tool_search` are off by
 
 ### Enable codemode
 
-To turn on `codemode` for every session, add it to the default tools in `~/.pi/agent/settings.json` or a project's `.pi/settings.json`:
-
-```json
-{
-  "defaultTools": ["+codemode"]
-}
-```
-
-This keeps `read`, `bash`, `edit`, and `write` and adds `codemode`. For one invocation, add it with `--tools`:
-
-```sh
-pi --tools +codemode
-```
+Codemode is on by default. In interactive mode, use **Codemode** in `/settings` to turn it off or back on for the next turn. This saves [`codemode.enabled`](settings.md#tools). When it is off, neither a startup tool list nor MCP auto-activation can turn it on. A CLI tool allowlist or exclusion still takes precedence when the tool is not registered.
 
 Codemode is useful without MCP: scripts can run several tool calls in parallel, filter large output before it reaches the model, call classifier models such as TypeSafe's Jev through `models.classify()` (see [Classifier models](models.md#use-classifier-models)), and generate images through `models.generateImages()` (see [Image models](models.md#use-image-models)).
 

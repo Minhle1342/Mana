@@ -17,6 +17,7 @@ export class UserMessageComponent extends Container {
 	private markdownTransformers: readonly MarkdownTransformer[];
 	private messageId?: string;
 	private timestamp?: string;
+	private readonly userMessageTimestamp?: number;
 	private readonly onClick?: () => void;
 	private zoneLines?: { source: readonly string[]; lines: string[] };
 
@@ -28,6 +29,7 @@ export class UserMessageComponent extends Container {
 		messageId?: string,
 		timestamp?: string,
 		onClick?: () => void,
+		userMessageTimestamp?: number,
 	) {
 		super();
 		this.text = text;
@@ -36,6 +38,7 @@ export class UserMessageComponent extends Container {
 		this.markdownTransformers = markdownTransformers;
 		this.messageId = messageId;
 		this.timestamp = timestamp;
+		this.userMessageTimestamp = userMessageTimestamp;
 		this.onClick = onClick;
 		this.rebuild();
 	}
@@ -67,6 +70,7 @@ export class UserMessageComponent extends Container {
 					this.markdownTransformers,
 					this.messageId,
 					this.timestamp,
+					this.userMessageTimestamp,
 				),
 			},
 		);

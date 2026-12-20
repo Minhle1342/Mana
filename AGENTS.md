@@ -79,6 +79,10 @@ Binding for `packages/chord/src/` and its tests; model on pi-durable's source.
 - Issues and PRs: `CONTRIBUTING.md` for the contributor gate; `.pi/skills/github-work.md` routes to `.pi/prompts/{is,pr,wr}.md` — read the matching template first. For PRs use `gh pr view/diff/api` and `git show` on fetched refs; don't move the worktree to the PR branch unless asked. Write comments to a temp file and post with `--body-file`; end AI-posted comments with the exact disclaimer from the prompt.
 - Issue labels: `pkg:*` for affected packages (`pkg:agent`, `pkg:ai`, `pkg:coding-agent`, `pkg:tui`), all that apply. Close issues via `fixes #n` / `closes #n` in the commit message; repeat the keyword per issue.
 
+## Post-release sync
+
+- After each successful Mana npm release, copy the published release section into `packages/coding-agent/docs/mana-release-notes.md` for `/whatnew` in source checkouts. Keep workspace changelog release sections, versions, and lockfiles unchanged for this sync.
+
 ## Changelog
 
 `packages/*/CHANGELOG.md` (not `packages/evals`). Under `## [Unreleased]`: `### Breaking Changes`, `### Added`, `### Changed`, `### Fixed`, `### Removed`. Append to existing subsections instead of duplicating them; new entries go under `[Unreleased]` only; released sections are fixed (CI-enforced); no entry when the target branch is not `main`. Attribution: `Fixed foo bar ([#123](https://github.com/earendil-works/pi/issues/123))` or `Added X ([#456](https://github.com/earendil-works/pi/pull/456) by [@username](https://github.com/username))`.

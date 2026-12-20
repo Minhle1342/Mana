@@ -1,12 +1,14 @@
 import { setKeybindings } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
 import {
 	type SettingsCallbacks,
 	type SettingsConfig,
 	SettingsSelectorComponent,
 } from "../src/modes/interactive/components/settings-selector.ts";
 import { SelectSubmenu } from "../src/modes/interactive/components/settings-submenu.ts";
+import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { createHarness, type Harness } from "./suite/harness.ts";
@@ -62,6 +64,49 @@ describe("SettingsSelectorComponent", () => {
 		// #9758: custom values from settings.json stay in the cycle.
 		cycle("Fullscreen wheel scrolling", 3);
 		expect(onWheelScrollLinesChange.mock.calls.flat()).toEqual([10, "auto", 1]);
+	});
+
+	it("turns Codemode off and back on", () => {
+		const onCodemodeEnabledChange = vi.fn();
+		const config = {
+			codemodeEnabled: true,
+			defaultModel: "not set",
+			availableDefaultModels: [],
+			modelThinkingLevels: {},
+			availableThemes: [],
+		} as unknown as SettingsConfig;
+		const callbacks = { onCodemodeEnabledChange } as unknown as SettingsCallbacks;
+		const list = new SettingsSelectorComponent(config, callbacks).getSettingsList();
+		list.selectItem("codemode");
+		list.handleInput("\r");
+		list.handleInput("\r");
+
+		expect(onCodemodeEnabledChange.mock.calls.flat()).toEqual([false, true]);
+	});
+
+	it("applies a global Codemode toggle to already-open tabs", async () => {
+		harness = await createHarness();
+		const { tempDir } = harness;
+		const sessions = Array.from({ length: 2 }, () => ({
+			settingsManager: SettingsManager.create(tempDir, tempDir),
+			getActiveToolNames: () => ["read", "codemode"],
+			setActiveToolsByName: vi.fn(),
+		}));
+		const settingsManager = sessions[0].settingsManager;
+		const setCodemodeEnabled = Object.getOwnPropertyDescriptor(
+			InteractiveMode.prototype,
+			"setCodemodeEnabled",
+		)!.value;
+		setCodemodeEnabled.call(
+			{ settingsManager, tabManager: { getAllTabs: () => sessions.map((session) => ({ session })) } },
+			false,
+		);
+		await settingsManager.flush();
+		for (const session of sessions) {
+			expect(session.settingsManager.getCodemodeEnabled()).toBe(false);
+			expect(session.setActiveToolsByName).toHaveBeenCalledWith(["read"]);
+		}
+		expect(SettingsManager.create(tempDir, tempDir).getCodemodeEnabled()).toBe(false);
 	});
 
 	it("cycles through share destinations", () => {

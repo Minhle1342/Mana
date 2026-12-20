@@ -1661,11 +1661,21 @@ export class InteractiveMode {
 			this.reportInstallTelemetry(VERSION);
 			return;
 		}
-		const notes = getInstalledReleaseNotes(parseChangelog(getChangelogPath()), VERSION, lastVersion);
+		const entries =
+			source === "command" && PACKAGE_NAME !== "@minhle1342/mana"
+				? parseChangelog(path.join(getDocsPath(), "mana-release-notes.md"))
+				: [];
+		const release = getNewEntries(entries, VERSION)?.[0];
+		const version = release ? `${release.major}.${release.minor}.${release.patch}` : VERSION;
+		const notes = getInstalledReleaseNotes(
+			release ? entries : parseChangelog(getChangelogPath()),
+			version,
+			lastVersion,
+		);
 		if (!notes && source === "startup") return;
 		const content = this.createChangelogMarkdown(notes ?? "Release notes are not available for this version.", 1, 0);
 		const overlay = this.ui.showOverlay(
-			new ReleaseDialog(`What's New in Mana v${VERSION}`, {
+			new ReleaseDialog(`What's New in Mana v${version}`, {
 				kind: "notes",
 				content,
 				getRows: () => this.ui.terminal.rows,
@@ -5486,6 +5496,10 @@ export class InteractiveMode {
 			case "user": {
 				this.toolContract?.resetCounts();
 				const textContent = this.getUserMessageText(message);
+				const attachmentTimestamp =
+					typeof message.content !== "string" && message.content.some((part) => part.type === "image")
+						? message.timestamp
+						: undefined;
 				if (textContent) {
 					if (this.chatContainer.children.length > 0) {
 						this.chatContainer.addChild(new Spacer(1));
@@ -5517,6 +5531,7 @@ export class InteractiveMode {
 								options?.messageId,
 								options?.timestamp,
 								onUserMessageClick,
+								attachmentTimestamp,
 							);
 							this.chatContainer.addChild(userComponent);
 						}
@@ -5529,6 +5544,7 @@ export class InteractiveMode {
 							options?.messageId,
 							options?.timestamp,
 							onUserMessageClick,
+							attachmentTimestamp,
 						);
 						this.chatContainer.addChild(userComponent);
 					}
@@ -6753,6 +6769,23 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	private setCodemodeEnabled(enabled: boolean): void {
+		const source = this.settingsManager;
+		source.setCodemodeEnabled(enabled);
+		for (const { session } of this.tabManager.getAllTabs()) {
+			const settings = session.settingsManager;
+			if (settings !== source) {
+				const previous = settings.getCodemodeEnabled();
+				settings.syncCodemodeEnabledFrom(source);
+				if (previous === settings.getCodemodeEnabled()) continue;
+			}
+			const tools = session.getActiveToolNames();
+			session.setActiveToolsByName(
+				settings.getCodemodeEnabled() ? [...tools, "codemode"] : tools.filter((name) => name !== "codemode"),
+			);
+		}
+	}
+
 	private showSettingsSelector(): void {
 		this.showSelector((done) => {
 			let selector: SettingsSelectorComponent | undefined;
@@ -6784,6 +6817,7 @@ export class InteractiveMode {
 					availableThemes: getAvailableThemes(),
 					hideThinkingBlock: this.hideThinkingBlock,
 					contractTools: this.contractTools,
+					codemodeEnabled: this.settingsManager.getCodemodeEnabled(),
 					mermaidRenderingMode: this.settingsManager.getMermaidRenderingMode(),
 					collapseChangelog: this.settingsManager.getCollapseChangelog(),
 					enableInstallTelemetry: this.settingsManager.getEnableInstallTelemetry(),
@@ -6890,6 +6924,7 @@ export class InteractiveMode {
 						this.settingsManager.setHideThinkingBlock(hidden);
 						this.updateThinkingBlockVisibility();
 					},
+					onCodemodeEnabledChange: (enabled) => this.setCodemodeEnabled(enabled),
 					onContractToolsChange: (contract) => {
 						this.settingsManager.setContractTools(contract);
 						this.contractTools = this.settingsManager.getContractTools();

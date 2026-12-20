@@ -153,6 +153,12 @@ function codemodeMode(options?: TSchemaOptions) {
 const CodemodeModeSchema = codemodeMode();
 
 const CodemodeSettingsSchema = Type.Object({
+	enabled: Type.Optional(
+		Type.Boolean({
+			description: "Whether the codemode tool can be active.",
+			default: SETTINGS_DEFAULTS.codemode.enabled,
+		}),
+	),
 	mode: Type.Optional(
 		codemodeMode({
 			description:

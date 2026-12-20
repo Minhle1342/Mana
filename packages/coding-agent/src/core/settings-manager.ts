@@ -84,7 +84,7 @@ function deepMergeObjects(base: Record<string, unknown>, overrides: Record<strin
 }
 
 /** Tools enabled at startup when `defaultTools` does not change them. */
-export const DEFAULT_TOOL_NAMES: readonly string[] = ["read", "bash", "edit", "write"];
+export const DEFAULT_TOOL_NAMES: readonly string[] = ["read", "bash", "edit", "write", "codemode"];
 
 /** Whether a tool selection entry is a `+name` or `-name` modifier. */
 export function isToolModifier(entry: unknown): boolean {
@@ -977,6 +977,39 @@ export class SettingsManager {
 		this.globalSettings.contractTools = contract;
 		this.markModified("contractTools");
 		this.save();
+	}
+
+	getCodemodeEnabled(): boolean {
+		return this.settings.codemode?.enabled !== false;
+	}
+
+	setCodemodeEnabled(enabled: boolean): void {
+		if (this.projectSettings.codemode?.enabled !== undefined) {
+			this.markProjectModified("codemode", "enabled");
+			this.saveProjectSettings({ ...this.projectSettings, codemode: { ...this.projectSettings.codemode, enabled } });
+			return;
+		}
+		this.globalSettings.codemode = { ...this.globalSettings.codemode, enabled };
+		this.markModified("codemode", "enabled");
+		this.save();
+	}
+
+	/** Refresh only Codemode from a sibling tab after it saves a setting. */
+	syncCodemodeEnabledFrom(source: SettingsManager): void {
+		this.globalSettings.codemode = {
+			...this.globalSettings.codemode,
+			enabled: source.globalSettings.codemode?.enabled,
+		};
+		if (this.projectTrusted && source.projectTrusted && this.settingsPaths.project === source.settingsPaths.project) {
+			this.projectSettings.codemode = {
+				...this.projectSettings.codemode,
+				enabled: source.projectSettings.codemode?.enabled,
+			};
+		}
+		this.settings.codemode = {
+			...this.settings.codemode,
+			enabled: this.projectSettings.codemode?.enabled ?? this.globalSettings.codemode?.enabled,
+		};
 	}
 
 	getShowCacheMissNotices(): boolean {

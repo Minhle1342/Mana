@@ -6,7 +6,7 @@
 	"pi": {
 		"extensions": [
 			"./extensions/grill-question.ts",
-			"./extensions/win-image-preview/index.ts"
+			"./extensions/image-attachments/index.ts"
 		],
 		"prompts": ["./prompts/*.md"],
 		"skills": ["./skills"]

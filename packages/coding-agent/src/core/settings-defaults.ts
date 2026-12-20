@@ -56,6 +56,7 @@ export const SETTINGS_DEFAULTS = {
 		anthropicExtraUsage: true,
 	},
 	codemode: {
+		enabled: true,
 		mode: "on",
 		inlineBudget: 3000,
 	},

@@ -12,6 +12,7 @@
 ### Added
 
 - Pasted clipboard images now appear as compact `[Image #n]` markers in the prompt editor instead of the full temp file path; the marker expands to the path on submit.
+- Codemode is on by default and can be switched off in `/settings` for the next turn, including in other open tabs that share the setting.
 - Added a [built-in `/init` prompt template](docs/prompt-templates.md#bundled-template) that inspects the repository and generates project instructions for future coding agents. It accepts instructions after `/init` and batches reads through codemode when that tool is active.
 - Added a selectable startup background theme (`backgroundTheme` in `/settings`): switch between the current perspective-grid scene and a colorful sunset-over-sea scene; the choice applies immediately and persists.
 - The interactive UI now streams the compaction summary while `/compact` or auto-compaction is running.
@@ -30,6 +31,9 @@
 
 ### Fixed
 
+- Fixed MCP auto-activation ignoring explicit `--tools -name` removals.
+- Fixed image labels being reused by separate messages with identical text.
+- Fixed `/whatnew` in source checkouts to read published Mana notes without modifying the workspace changelog's released sections.
 - Fixed automatic tab naming when an extension replaces the system prompt or a model omits the title tag. Untitled tabs fall back to a short label derived from the starting message, using the typed command instead of its expanded template and the text of a custom message instead of its type.
 - Fixed codemode scripts that declare `const` or `let` named `tools` or `console` failing with `SyntaxError: invalid redefinition of parameter name` before they ran ([#11878](https://github.com/earendil-works/pi/pull/11878) by [@arajkumar](https://github.com/arajkumar))
 - Fixed switching between session tabs while a tab is streaming dropping its in-flight message and pending tool rows from view, which made the still-running task look interrupted. The streaming state is now re-mounted when a tab becomes active again, and the process-global HTTP dispatcher is no longer replaced on every tab switch when the idle timeout is unchanged. The editor working indicator is now tracked per session tab, so a tab finishing in the background no longer leaves a stale "Working" bar on the editor. The same per-tab tracking now covers the compaction and branch-summary bars, and a `/btw` question is parked per tab across switches instead of being aborted.

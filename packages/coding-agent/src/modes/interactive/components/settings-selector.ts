@@ -83,6 +83,7 @@ export interface SettingsConfig {
 	availableThemes: string[];
 	hideThinkingBlock: boolean;
 	contractTools: boolean;
+	codemodeEnabled: boolean;
 	mermaidRenderingMode: MermaidRenderingMode;
 	showCacheMissNotices: boolean;
 	collapseChangelog: boolean;
@@ -125,6 +126,7 @@ export interface SettingsCallbacks {
 	onThemePreview?: (theme: string) => void;
 	onHideThinkingBlockChange: (hidden: boolean) => void;
 	onContractToolsChange: (contract: boolean) => void;
+	onCodemodeEnabledChange: (enabled: boolean) => void;
 	onMermaidRenderingModeChange: (mode: MermaidRenderingMode) => void;
 	onShowCacheMissNoticesChange: (shown: boolean) => void;
 	onCollapseChangelogChange: (collapsed: boolean) => void;
@@ -549,6 +551,13 @@ export class SettingsSelectorComponent extends Container {
 				values: ["true", "false"],
 			},
 			{
+				id: "codemode",
+				label: "Codemode",
+				description: "Allow the model to call tools from scripts",
+				currentValue: config.codemodeEnabled ? "on" : "off",
+				values: ["on", "off"],
+			},
+			{
 				id: "hide-thinking",
 				label: "Hide thinking",
 				description: "Hide thinking blocks in assistant responses",
@@ -959,6 +968,9 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "hide-thinking":
 						callbacks.onHideThinkingBlockChange(newValue === "true");
+						break;
+					case "codemode":
+						callbacks.onCodemodeEnabledChange(newValue === "on");
 						break;
 					case "contract-tools":
 						callbacks.onContractToolsChange(newValue === "true");

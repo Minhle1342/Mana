@@ -322,7 +322,7 @@ export interface AgentSessionConfig {
 	modelRuntime: ModelRuntime;
 	/** Keeps the prompt cache entry of the last session request warm. */
 	cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
-	/** Initial active built-in tool names. Default: [read, bash, edit, write] */
+	/** Initial active tool names. Defaults to the built-in tool selection. */
 	initialActiveToolNames?: string[];
 	/**
 	 * Whether the initial tools come from the `defaultTools` setting. When true, a resumed session
@@ -1743,6 +1743,7 @@ export class AgentSession {
 	 * to tools restored from the transcript or set by extensions.
 	 */
 	private _isActivatable(name: string): boolean {
+		if (name === "codemode" && !this.settingsManager.getCodemodeEnabled()) return false;
 		if (!this._allowedTools || this._allowedTools(name) || !isMcpToolName(name)) return true;
 		return this._getToolExposure(name) !== "direct" && this._toolRegistry.has("tool_search");
 	}
@@ -4021,8 +4022,8 @@ export class AgentSession {
 
 		const defaultActiveToolNames = this._baseToolsOverride
 			? Object.keys(this._baseToolsOverride)
-			: ["read", "bash", "edit", "write"];
-		const baseActiveToolNames = options.activeToolNames ?? defaultActiveToolNames;
+			: DEFAULT_TOOL_NAMES;
+		const baseActiveToolNames = options.activeToolNames ?? [...defaultActiveToolNames];
 		this._refreshToolRegistry({
 			activeToolNames: baseActiveToolNames,
 			includeAllExtensionTools: options.includeAllExtensionTools,
@@ -4048,7 +4049,7 @@ export class AgentSession {
 				? applyToolModifiers(
 						this.settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES,
 						this._defaultToolModifiers,
-					)
+					).filter((name) => name !== "codemode" || this.settingsManager.getCodemodeEnabled())
 				: [];
 		const previousDefaultTools = new Set(getDefaultTools());
 		await this.settingsManager.reload();
