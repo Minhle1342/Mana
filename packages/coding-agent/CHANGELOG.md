@@ -8,6 +8,7 @@
 - **Switch tabs without losing live state.** Running tools, compaction, and side questions keep their state when you switch away and back. See [tab keybindings](docs/keybindings.md#tabs).
 - **Generate project instructions with `/init`.** The [bundled prompt](docs/prompt-templates.md#bundled-template) inspects the repository and accepts extra instructions on the command line.
 - **Choose a startup backdrop.** Pick Grid or Sunset in `/settings`; Mana remembers your choice. See [terminal and display settings](docs/settings.md#terminal-and-display).
+- **Run shell commands in the background.** `bash` and `powershell` return a log path immediately with `background: true`. Completion is reported on the next assistant step. Set `wait_for_result: true` to keep the run open until a required command finishes. See [background shell commands](docs/keybindings.md#application).
 
 ### Added
 

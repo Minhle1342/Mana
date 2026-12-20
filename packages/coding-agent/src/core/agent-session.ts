@@ -58,6 +58,7 @@ import {
 	streamSimple,
 } from "@earendil-works/pi-ai/compat";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
 import { sleep } from "../utils/sleep.ts";
@@ -926,6 +927,17 @@ export class AgentSession {
 	private _installAgentRequestProjection(): void {
 		const previousPrepareRequest = this.agent.prepareRequest;
 		this.agent.prepareRequest = async (request, signal) => {
+			const completed = this._bashBackground.takeCompleted();
+			if (completed.length > 0) {
+				this._commitBoundaryDrafts([
+					{
+						type: "custom_message",
+						customType: "shell-completion",
+						content: completed.join("\n"),
+						display: false,
+					},
+				]);
+			}
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			const prepare = async () => {
@@ -1030,7 +1042,23 @@ export class AgentSession {
 			const previousDecision = await previousFinishTurn?.(turn, signal);
 			if (previousDecision?.action === "end") return previousDecision;
 			if (extensionContinue || previousDecision?.action === "continue") return { action: "continue" };
-			return undefined;
+			// Don't stall useful work. Wait only when the agent would otherwise settle.
+			if (
+				turn.message.stopReason !== "stop" ||
+				turn.toolResults.length > 0 ||
+				this.agent.hasQueuedMessages() ||
+				signal?.aborted
+			)
+				return undefined;
+			const required = this._bashBackground.requiredResults(signal);
+			if (required.length === 0) return undefined;
+			await raceWithAbortSignal(Promise.all(required), signal).catch((error: unknown) => {
+				if (!signal?.aborted) throw error;
+			});
+			if (signal?.aborted) return undefined;
+			const draftId = this._findPersistedMessageEntryId(turn.message);
+			if (draftId) this._commitBoundaryDrafts([{ type: "context_edit", targetId: draftId, replacement: null }]);
+			return { action: "continue" };
 		};
 	}
 

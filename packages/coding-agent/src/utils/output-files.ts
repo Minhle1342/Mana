@@ -7,7 +7,7 @@
 
 import { randomBytes } from "node:crypto";
 import { createWriteStream, type WriteStream } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { open, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,6 +25,12 @@ export async function writeOutputFile(prefix: string, extension: string, data: s
 	// `wx` never follows a link someone else placed at the path.
 	await writeFile(path, data, { mode: OUTPUT_FILE_MODE, flag: "wx" });
 	return path;
+}
+
+/** Open a new output file for a child process to inherit. */
+export async function openOutputFile(prefix: string, extension: string) {
+	const path = createOutputFilePath(prefix, extension);
+	return { path, file: await open(path, "wx", OUTPUT_FILE_MODE) };
 }
 
 /** Open a new output file for streamed output. */

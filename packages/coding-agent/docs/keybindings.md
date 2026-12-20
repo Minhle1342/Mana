@@ -146,6 +146,10 @@ In fullscreen mode, these actions control the transcript and take precedence ove
 | `app.clipboard.pasteImage` | `ctrl+v` (`alt+v`, `ctrl+v` on Windows and WSL) | Paste files on macOS, images, or text from clipboard |
 | `app.bash.background` | `alt+g` | Background the running shell command; it keeps writing output to a temp file |
 
+Agents and subagents can also pass `background: true` to `bash` or `powershell`. The tool returns the log path immediately. When the command exits, Pi adds a short completion notice with the log path and exit status to the next assistant request; it does not interrupt running tools, inject log contents, or start a new turn on its own.
+
+Set `wait_for_result: true` as well if a finite command's result is needed for the final answer. Pi can keep working, but it waits for the command before settling the run and gives the assistant the completion notice. Canceling the run stops the wait without stopping the detached command. Omit `timeout` in background mode; leave `wait_for_result` off for servers and watchers.
+
 On native Windows, `app.suspend` has no default because Windows terminals do not support Unix job control. If you assign it manually, Pi shows a status message instead of suspending. WSL uses the normal `ctrl+z` and `fg` behavior.
 
 ### Sessions

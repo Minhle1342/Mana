@@ -1,9 +1,11 @@
+import { once } from "node:events";
 import { constants } from "node:fs";
-import { access as fsAccess } from "node:fs/promises";
+import { access as fsAccess, rm } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { spawn } from "child_process";
 import { type Static, Type } from "typebox";
 import { waitForChildProcess } from "../../utils/child-process.ts";
+import { openOutputFile } from "../../utils/output-files.ts";
 import {
 	getShellConfig,
 	getShellEnv,
@@ -38,7 +40,18 @@ function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 
 const bashSchema = Type.Object({
 	command: Type.String({ description: "Shell command to execute" }),
-	timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (optional, no default timeout)" })),
+	timeout: Type.Optional(Type.Number({ description: "Foreground timeout in seconds (optional, no default timeout)" })),
+	background: Type.Optional(
+		Type.Boolean({
+			description: "Start in the background and return the log path without waiting. Omit timeout when true.",
+		}),
+	),
+	wait_for_result: Type.Optional(
+		Type.Boolean({
+			description:
+				"With background: true, require this command to finish before the final answer. Use only for finite commands whose result is needed.",
+		}),
+	),
 });
 
 export const bashToolSystemPromptContribution = {
@@ -52,7 +65,7 @@ export type BashToolInput = Static<typeof bashSchema>;
  * Result for programmatic callers such as codemode scripts. A non-zero exit code is an error result for the model, but scripts still resolve to this value.
  * `output` is not limited like the model-facing output: callers decide how much of it reaches the model.
  */
-const bashOutputSchema = Type.Object({
+const completedBashOutputSchema = Type.Object({
 	output: Type.String({ description: "Combined stdout and stderr, possibly truncated" }),
 	truncated: Type.Boolean(),
 	full_output_path: Type.Optional(Type.String({ description: "Full output, when truncated" })),
@@ -60,7 +73,12 @@ const bashOutputSchema = Type.Object({
 	wall_time_seconds: Type.Number(),
 });
 
-export type BashToolOutput = Static<typeof bashOutputSchema>;
+const bashOutputSchema = Type.Union([
+	completedBashOutputSchema,
+	Type.Object({ background: Type.Literal(true), full_output_path: Type.String() }),
+]);
+
+export type BashToolOutput = Static<typeof completedBashOutputSchema>;
 
 export interface BashToolDetails {
 	truncation?: TruncationResult;
@@ -97,6 +115,12 @@ export interface BashOperations {
 		detached?: boolean;
 		completion?: Promise<{ exitCode: number | null }>;
 	}>;
+	/** Start a detached command; completion reports its exit code once the shell has finished writing. */
+	startBackground?: (
+		command: string,
+		cwd: string,
+		options: { logPrefix: string; waitForResult?: boolean; env?: NodeJS.ProcessEnv; signal?: AbortSignal },
+	) => Promise<{ outputPath: string; completion: Promise<number | null> }>;
 }
 
 /**
@@ -113,33 +137,122 @@ class ShellTimeoutError extends Error {
 	}
 }
 
+// Windows kills ordinary children with their host, and Windows PowerShell cannot run directly
+// as a detached process. A detached launcher keeps the shell alive and forwards both log streams.
+const WINDOWS_BACKGROUND_LAUNCHER = `
+process.once('message', ({ shell, args, stdin, cwd, env }) => {
+	const child = require('node:child_process').spawn(shell, args, {
+		cwd, env, windowsHide: true, stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+	});
+	child.stdin?.on('error', () => {});
+	child.stdin?.end(stdin);
+	child.stdout.pipe(process.stdout, { end: false });
+	child.stderr.pipe(process.stderr, { end: false });
+	const report = (error) => {
+		if (process.connected) process.send(error, () => { if (process.connected) process.disconnect(); });
+	};
+	child.once('spawn', () => report(null));
+	child.once('error', (error) => report(error.message));
+	child.once('close', (code) => { process.exitCode = code ?? 1; });
+});`;
+
 /** Shared process execution used by the built-in shell tools. */
-export function createLocalShellOperations(shellName: string, resolveShellConfig: () => ShellConfig): BashOperations {
+export function createLocalShellOperations(
+	shellName: string,
+	resolveShellConfig: () => ShellConfig,
+	prepareCommand?: (command: string, config: ShellConfig) => string,
+): BashOperations {
+	async function resolveInvocation(command: string, cwd: string, signal?: AbortSignal) {
+		if (signal?.aborted) throw new Error("aborted");
+		const config = resolveShellConfig();
+		command = prepareCommand?.(command, config) ?? command;
+		try {
+			await fsAccess(cwd, constants.F_OK);
+		} catch {
+			throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
+		}
+		const commandFromStdin = config.commandTransport === "stdin";
+		return {
+			shell: config.shell,
+			args: commandFromStdin ? config.args : [...config.args, command],
+			stdin: commandFromStdin ? command : undefined,
+		};
+	}
+
 	return {
+		startBackground: async (command, cwd, { logPrefix, waitForResult, env, signal }) => {
+			const { shell, args, stdin } = await resolveInvocation(command, cwd, signal);
+			const { path, file } = await openOutputFile(logPrefix, ".log");
+			let started = false;
+			try {
+				if (signal?.aborted) throw new Error("aborted");
+				// Inherit the log file directly: piping through Pi would keep a headless worker alive.
+				env ??= getShellEnv();
+				const child =
+					process.platform === "win32"
+						? spawn(process.execPath, ["-e", WINDOWS_BACKGROUND_LAUNCHER], {
+								detached: true,
+								env: process.versions.bun ? { ...process.env, BUN_BE_BUN: "1" } : process.env,
+								stdio: ["ignore", file.fd, file.fd, "ipc"],
+								windowsHide: true,
+							})
+						: spawn(shell, args, {
+								cwd,
+								detached: true,
+								env,
+								stdio: [stdin === undefined ? "ignore" : "pipe", file.fd, file.fd],
+							});
+				child.stdin?.on("error", () => {});
+				child.stdin?.end(stdin);
+				const spawned = once(child, "spawn");
+				if (child.send) {
+					const reported = new Promise<void>((resolve, reject) => {
+						child.once("message", (message) => {
+							if (message === null) resolve();
+							else reject(new Error(String(message)));
+						});
+						child.once("disconnect", () =>
+							reject(new Error("Background launcher exited before starting the shell")),
+						);
+						child.send({ shell, args, stdin, cwd, env }, (error) => {
+							if (error) reject(error);
+						});
+					});
+					await Promise.all([spawned, reported]);
+				} else {
+					await spawned;
+				}
+				started = true;
+				const pid = child.pid!;
+				trackDetachedChildPid(pid);
+				// Only a required result keeps a headless run alive, and aborting the wait leaves the command detached.
+				const unref = () => child.unref();
+				if (waitForResult && !signal?.aborted) signal?.addEventListener("abort", unref, { once: true });
+				else unref();
+				const completion = new Promise<number | null>((resolve) => {
+					child.once("close", (code) => {
+						signal?.removeEventListener("abort", unref);
+						untrackDetachedChildPid(pid);
+						resolve(code);
+					});
+				});
+				return { outputPath: path, completion };
+			} finally {
+				await file.close().finally(() => (started ? undefined : rm(path, { force: true }).catch(() => {})));
+			}
+		},
 		exec: async (command, cwd, { onData, signal, timeout, env, detach }) => {
 			const timeoutMs = resolveTimeoutMs(timeout);
-			if (signal?.aborted) {
-				throw new Error("aborted");
-			}
-			const shellConfig = resolveShellConfig();
-			try {
-				await fsAccess(cwd, constants.F_OK);
-			} catch {
-				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
-			}
-
-			const commandFromStdin = shellConfig.commandTransport === "stdin";
-			const child = spawn(shellConfig.shell, commandFromStdin ? shellConfig.args : [...shellConfig.args, command], {
+			const { shell, args, stdin } = await resolveInvocation(command, cwd, signal);
+			const child = spawn(shell, args, {
 				cwd,
 				detached: process.platform !== "win32",
 				env: env ?? getShellEnv(),
-				stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
+				stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 				windowsHide: true,
 			});
-			if (commandFromStdin) {
-				child.stdin?.on("error", () => {});
-				child.stdin?.end(command);
-			}
+			child.stdin?.on("error", () => {});
+			child.stdin?.end(stdin);
 			if (child.pid) trackDetachedChildPid(child.pid);
 			const startedAt = performance.now();
 			let shellExitedAfterMs: number | undefined;
@@ -316,10 +429,21 @@ export interface BashBackgroundHandle {
 	outcome: Promise<BashBackgroundOutcome>;
 }
 
-/** Controller the session passes to shell tools so Alt+G can reach the running command. */
+interface BackgroundShellCommand {
+	tool: string;
+	outputPath: string;
+	completion: Promise<number | null>;
+	waitForResult: boolean;
+	signal?: AbortSignal;
+}
+
+/** Controller the session passes to shell tools for Alt+G and background completion. */
 export interface BashBackgroundController {
 	/** Registers the most recent execution in the slot. */
 	register: () => BashBackgroundHandle;
+	track: (command: BackgroundShellCommand) => void;
+	takeCompleted: () => string[];
+	requiredResults: (signal?: AbortSignal) => Promise<number | null>[];
 	/** Requests backgrounding of the registered command and awaits its outcome. */
 	request: () => Promise<BashBackgroundOutcome | { status: "no-command" }>;
 	/**
@@ -340,11 +464,35 @@ function unregisteredBackgroundHandle(): BashBackgroundHandle {
 	};
 }
 
-/** Single-slot background registry: the most recently started shell tool command wins. */
+/** Keep one Alt+G slot and track jobs explicitly launched in the background. */
 export function createBashBackgroundController(): BashBackgroundController {
 	let current: BashBackgroundHandle | undefined;
 	let suspended = 0;
+	const jobs = new Map<BackgroundShellCommand, string | undefined>();
 	return {
+		track: (job) => {
+			if (suspended > 0) return;
+			jobs.set(job, undefined);
+			const complete = (code: number | null) => {
+				const status = code === null ? "exit code unavailable" : `exit code ${code}`;
+				const next = job.waitForResult ? "\nRead the log before giving the final result." : "";
+				jobs.set(job, `Background ${job.tool} command completed (${status}). Log: ${job.outputPath}${next}`);
+			};
+			void job.completion.then(complete, () => complete(null));
+		},
+		takeCompleted: () => {
+			const completed: string[] = [];
+			for (const [job, notice] of jobs) {
+				if (!notice) continue;
+				completed.push(notice);
+				jobs.delete(job);
+			}
+			return completed;
+		},
+		requiredResults: (signal) =>
+			[...jobs.keys()]
+				.filter((job) => job.waitForResult && job.signal === signal)
+				.map((job) => job.completion.catch(() => null)),
 		register: () => {
 			if (suspended > 0) return unregisteredBackgroundHandle();
 			let requested = false;
@@ -403,6 +551,25 @@ export interface ShellToolConfig {
 	tempFilePrefix: string;
 }
 
+function backgroundResult(outputPath: string, reporting?: "notify" | "required") {
+	return {
+		content: [
+			{
+				type: "text" as const,
+				text: reporting
+					? `Command launched in the background. Combined output is written to ${outputPath}.\n\nContinue work that does not depend on this result. Do not repeatedly poll the log. ${
+							reporting === "required"
+								? "The session waits for completion before it settles. Read the log after the completion notice, then give the final result."
+								: "A completion notice is available at the next assistant step after the command exits."
+						}`
+					: `Command detached to background and still running. Combined output is written to ${outputPath}; no exit code will be reported.\n\nContinue the current task with steps that do not depend on this command's result. Do not wait for the command or repeatedly poll its output. Read the output file when you need the result to proceed or verify your work.`,
+			},
+		],
+		details: { fullOutputPath: outputPath },
+		structuredContent: { background: true, full_output_path: outputPath },
+	};
+}
+
 export function createShellToolDefinition(
 	cwd: string,
 	config: ShellToolConfig,
@@ -423,7 +590,7 @@ export function createShellToolDefinition(
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(
 			_toolCallId,
-			{ command, timeout }: { command: string; timeout?: number },
+			{ command, timeout, background: startInBackground, wait_for_result: waitForResult = false }: BashToolInput,
 			signal?: AbortSignal,
 			onUpdate?,
 			ctx?: ExtensionContext,
@@ -436,6 +603,25 @@ export function createShellToolDefinition(
 				exposeSessionEnvironment,
 				ctx,
 			);
+			if (waitForResult && (!startInBackground || !options?.background)) {
+				throw new Error("wait_for_result requires background: true in an agent session");
+			}
+			if (startInBackground) {
+				if (timeout !== undefined) throw new Error("timeout cannot be used with background: true");
+				if (!ops.startBackground)
+					throw new Error("This shell backend does not support starting commands in the background");
+				const { outputPath, completion } = await ops.startBackground(spawnContext.command, spawnContext.cwd, {
+					logPrefix: config.tempFilePrefix,
+					waitForResult,
+					env: spawnContext.env,
+					signal,
+				});
+				options?.background?.track({ tool: config.name, outputPath, completion, waitForResult, signal });
+				return backgroundResult(
+					outputPath,
+					waitForResult ? "required" : options?.background ? "notify" : undefined,
+				);
+			}
 			const output = new OutputAccumulator({ tempFilePrefix: config.tempFilePrefix });
 			const background = options?.background?.register();
 			let backgroundSettled = false;
@@ -557,15 +743,7 @@ export function createShellToolDefinition(
 							return output.closeTempFile().catch(() => undefined);
 						};
 						result.completion.then(closeDetached, closeDetached);
-						return {
-							content: [
-								{
-									type: "text",
-									text: `Command detached to background and still running. Combined output is written to ${outputPath}; no exit code will be reported.\n\nContinue the current task with steps that do not depend on this command's result. Do not wait for the command or repeatedly poll its output. Read the output file when you need the result to proceed or verify your work.`,
-								},
-							],
-							details: { fullOutputPath: outputPath },
-						};
+						return backgroundResult(outputPath);
 					}
 					if (background) {
 						settleBackground(background.requested() ? { status: "unsupported" } : { status: "settled" });

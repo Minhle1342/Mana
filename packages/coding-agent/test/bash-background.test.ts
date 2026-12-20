@@ -1,11 +1,14 @@
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import {
 	type BashBackgroundOutcome,
 	type BashOperations,
 	createBashBackgroundController,
+	createBashTool,
 	createBashToolDefinition,
+	createLocalShellOperations,
 } from "../src/core/tools/bash.ts";
+import { createPowerShellTool } from "../src/core/tools/powershell.ts";
 
 function textOf(result: { content: Array<{ type: string; text?: string }> }): string {
 	return result.content.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("");
@@ -62,6 +65,53 @@ function createPlainOperations(options: { block: () => void }): BashOperations {
 	};
 }
 
+describe("shell tool background parameter", () => {
+	const cases = [
+		{
+			name: "bash",
+			createTool: () =>
+				createBashTool(process.cwd(), {
+					operations: createLocalShellOperations("test shell", () => ({ shell: process.execPath, args: ["-e"] })),
+				}),
+			command: `setTimeout(() => { console.log('stdout'); console.error('stderr'); }, 600)`,
+		},
+		{
+			name: "powershell",
+			createTool: () => createPowerShellTool(process.cwd()),
+			command: `Start-Sleep -Milliseconds 600; Write-Output 'stdout'; [Console]::Error.WriteLine('stderr')`,
+		},
+	];
+	for (const { name, createTool, command } of cases) {
+		it.skipIf(name === "powershell" && process.platform !== "win32")(
+			`returns before ${name} completes and writes both streams to the log without a controller`,
+			async () => {
+				const result = await createTool().execute("bg", { command, background: true });
+				const path = result.details?.fullOutputPath;
+				if (!path) throw new Error(`Missing background log: ${textOf(result)}`);
+				try {
+					expect(textOf(result)).toContain(path);
+					expect(result.structuredContent).toEqual({ background: true, full_output_path: path });
+					expect(await readFile(path, "utf-8")).toBe("");
+					await expect.poll(() => readFile(path, "utf-8"), { timeout: 5000 }).toMatch(/stdout[\s\S]*stderr/);
+				} finally {
+					await rm(path, { force: true });
+				}
+			},
+		);
+	}
+
+	it("rejects timeouts and unsupported backends instead of running the command in the foreground", async () => {
+		const tool = createBashTool(process.cwd(), {
+			operations: createPlainOperations({ block: () => expect.unreachable("command must not run") }),
+		});
+		const args = { command: "x", background: true };
+		await expect(tool.execute("bg", { ...args, timeout: 1 })).rejects.toThrow(
+			"timeout cannot be used with background: true",
+		);
+		await expect(tool.execute("bg", args)).rejects.toThrow("does not support starting commands in the background");
+	});
+});
+
 describe("bash tool backgrounding", () => {
 	it("returns immediately with a real output path when detached", async () => {
 		const controller = createBashBackgroundController();
@@ -108,8 +158,7 @@ describe("bash tool backgrounding", () => {
 		const outcome = (await request) as Extract<BashBackgroundOutcome, { status: "detached" }>;
 		expect(outcome.status).toBe("detached");
 
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect(await readFile(path!, "utf-8")).toBe("before\nafter-detach\n");
+		expect(await waitForContent(path!, "after-detach\n")).toBe("before\nafter-detach\n");
 	});
 
 	it("stops reporting output updates once the command is detached", async () => {

@@ -39,21 +39,14 @@ export interface PowerShellToolOptions
 	extends Pick<BashToolOptions, "operations" | "exposeSessionEnvironment" | "spawnHook" | "background"> {}
 
 export function createLocalPowerShellOperations(): PowerShellOperations {
-	return {
-		exec: async (command, cwd, options) => {
-			const shellConfig = getPowerShellConfig();
-			// A final backtick would continue the user's last line into the suffix, so leave such commands unchanged.
-			const suffix =
-				win32.basename(shellConfig.shell).toLowerCase() === "powershell.exe" && !command.endsWith("`")
-					? WINDOWS_POWERSHELL_EXIT_SUFFIX
-					: "";
-			return createLocalShellOperations("PowerShell", () => shellConfig).exec(
-				`${UTF8_OUTPUT_PREFIX}${command}${suffix}`,
-				cwd,
-				options,
-			);
-		},
-	};
+	return createLocalShellOperations("PowerShell", getPowerShellConfig, (command, shellConfig) => {
+		// A final backtick would continue the user's last line into the suffix, so leave such commands unchanged.
+		const suffix =
+			win32.basename(shellConfig.shell).toLowerCase() === "powershell.exe" && !command.endsWith("`")
+				? WINDOWS_POWERSHELL_EXIT_SUFFIX
+				: "";
+		return `${UTF8_OUTPUT_PREFIX}${command}${suffix}`;
+	});
 }
 
 const powershellToolConfig: ShellToolConfig = {
