@@ -1,10 +1,18 @@
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { shouldRunFirstTimeSetup } from "../src/cli/startup-ui.ts";
 import { ENV_AGENT_DIR } from "../src/config.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+
+const distribution = vi.hoisted(() => ({ appName: "pi" }));
+vi.mock("../src/config.ts", async (original) => ({
+	...(await original<Record<string, unknown>>()),
+	get APP_NAME() {
+		return distribution.appName;
+	},
+}));
 
 describe("shouldRunFirstTimeSetup", () => {
 	const originalPiExperimental = process.env.PI_EXPERIMENTAL;
@@ -13,6 +21,7 @@ describe("shouldRunFirstTimeSetup", () => {
 	let settingsPath: string;
 
 	beforeEach(() => {
+		distribution.appName = "pi";
 		tempDir = mkdtempSync(join(tmpdir(), "pi-first-time-setup-"));
 		settingsPath = join(tempDir, "settings.json");
 		process.env.PI_EXPERIMENTAL = "1";
@@ -35,6 +44,11 @@ describe("shouldRunFirstTimeSetup", () => {
 
 	it("returns true when experimental, default agent dir, and no settings.json", () => {
 		expect(shouldRunFirstTimeSetup(settingsPath)).toBe(true);
+	});
+
+	it("does not run Pi onboarding in a fork", () => {
+		distribution.appName = "mana";
+		expect(shouldRunFirstTimeSetup(settingsPath)).toBe(false);
 	});
 
 	it("returns false when experimental features are disabled", () => {

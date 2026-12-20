@@ -17,8 +17,8 @@
 - Added a selectable startup background theme (`backgroundTheme` in `/settings`): switch between the current perspective-grid scene and a colorful sunset-over-sea scene; the choice applies immediately and persists.
 - The interactive UI now streams the compaction summary while `/compact` or auto-compaction is running.
 - Added optional user Markdown profiles to Durable `agents` run and spawn requests. Children keep their resolved settings across recovery.
-- Added optional `ownedFiles` to Durable and example Process subagents. Opted-in children run in retained detached Git worktrees, and concurrent batches reject overlapping file claims.
-- Added GPT-6.3 Astra to the OpenAI and OpenAI Codex model lists. The OpenAI list also includes three Healthcare configurations and GPT-6.2 Astra for Law for accounts with eligible API access.
+- Added optional `ownedFiles` to Durable and example Process subagents. Opted-in children run in retained detached Git worktrees, and concurrent batches reject overlapping file claims. The coding-agent SDK also exports helpers for creating these worktrees and validating file claims. See [private Git worktrees](docs/agents.md#private-git-worktrees).
+- Added GPT-6.3 Astra to the OpenAI and OpenAI Codex model lists. The OpenAI list also includes three Healthcare configurations and GPT-6.2 Astra for Law for accounts with eligible API access. None of these additions are listed as Azure deployments.
 - Added `/update` to Mana's start screen for global npm installs. It appears only when npm reports a newer stable release, and offers confirmation, verified progress, and an optional restart. Mana shows release notes after an update; `/whatnew` reopens the installed version's notes.
 
 ### Changed
@@ -27,6 +27,7 @@
 - Dragging to select text in the fullscreen prompt editor copies it on mouse release when `fullscreenCopyOnSelect` is enabled.
 - In Contract tools mode, clicking `Using subagent…` opens live details without expanding other tools.
 - `/agents` previews the selected subagent's status and metadata beside the list, or below it on narrow terminals.
+- Grouped this checkout's `/grill-me` prompt, skill, question picker, and image extension into the local `personal-tools` Pi package.
 - The subagent example now recommends automatic delegation only for parallel batches of at least two independent tasks, unless the user explicitly requests subagents.
 
 ### Fixed
@@ -40,6 +41,7 @@
 - Fixed codemode scripts that declare `const` or `let` named `tools` or `console` failing with `SyntaxError: invalid redefinition of parameter name` before they ran ([#11878](https://github.com/earendil-works/pi/pull/11878) by [@arajkumar](https://github.com/arajkumar))
 - Fixed switching between session tabs while a tab is streaming dropping its in-flight message and pending tool rows from view, which made the still-running task look interrupted. The streaming state is now re-mounted when a tab becomes active again, and the process-global HTTP dispatcher is no longer replaced on every tab switch when the idle timeout is unchanged. The editor working indicator is now tracked per session tab, so a tab finishing in the background no longer leaves a stale "Working" bar on the editor. The same per-tab tracking now covers the compaction and branch-summary bars, and a `/btw` question is parked per tab across switches instead of being aborted.
 - Fixed the command palette clearing the editor draft when opening selectors such as `/model` and `/thinking`.
+- Fixed context notes showing their internal framing text in the chat transcript.
 - Fixed the subagent example losing text blocks, rewriting dollar sequences in chains, exceeding command-line limits on large tasks, and reporting success without an answer.
 - Fixed late stop and archive requests overwriting completed Durable child results.
 - Fixed transient status messages hiding the start screen before a conversation begins.

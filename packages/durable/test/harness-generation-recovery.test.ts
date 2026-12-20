@@ -170,7 +170,7 @@ describe("generation recovery", () => {
 		let now = 1_000;
 		setup.now = () => now;
 		setup.faux.setResponses([
-			fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 Service Unavailable" }),
+			fauxAssistantMessage([], { stopReason: "error", errorMessage: "502 Bad Gateway" }),
 			fauxAssistantMessage("recovered"),
 		]);
 		let opened = await open(path, setup);
@@ -198,7 +198,7 @@ describe("generation recovery", () => {
 		expect(setup.faux.state.callCount).toBe(1);
 		expect(await opened.harness.snapshot(LiveDoc, opened.root.id, context)).toEqual({
 			run: { taskId, inputs: [id], turns: 0, first: expect.any(Number) },
-			generation: { attempt: 1, retry: { at: 61_000, error: "503 Service Unavailable" } },
+			generation: { attempt: 1, retry: { at: 61_000, error: "502 Bad Gateway" } },
 		});
 		now = 61_000;
 		opened.harness.resume();
@@ -217,7 +217,7 @@ describe("generation recovery", () => {
 		let now = 1_000;
 		setup.now = () => now;
 		setup.faux.setResponses([
-			fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 Service Unavailable" }),
+			fauxAssistantMessage([], { stopReason: "error", errorMessage: "502 Bad Gateway" }),
 			fauxAssistantMessage("recovered"),
 		]);
 		let opened = await open(path, setup);

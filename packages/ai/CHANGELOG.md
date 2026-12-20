@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added GPT-6.3 Astra, three new Healthcare configurations, and GPT-6.2 Astra for Law to the OpenAI Responses catalog. Healthcare and Law require eligible OpenAI API access.
+- Added GPT-6.3 Astra, three new Healthcare configurations, and GPT-6.2 Astra for Law to the OpenAI Responses catalog. Healthcare and Law require eligible OpenAI API access. None of these additions are listed as Azure deployments.
 - Added GPT-6.3 Astra (`gpt-6.3-astra`) to the OpenAI Codex catalog.
 
 ### Removed
