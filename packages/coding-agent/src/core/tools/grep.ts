@@ -36,6 +36,16 @@ const grepSchema = Type.Object({
 	limit: Type.Optional(Type.Number({ description: "Maximum number of matches to return (default: 100)" })),
 });
 
+const grepOutputSchema = Type.Object({
+	files: Type.Array(
+		Type.Object({
+			path: Type.String(),
+			lines: Type.Array(Type.Object({ line: Type.Integer(), text: Type.String(), match: Type.Boolean() })),
+		}),
+	),
+	truncated: Type.Boolean(),
+});
+
 export const grepToolSystemPromptContribution = {
 	snippet: "Search file contents for patterns (respects .gitignore)",
 	guidelines: [],
@@ -90,6 +100,7 @@ export function createGrepToolDefinition(
 		description: `Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${GREP_MAX_LINE_LENGTH} chars.`,
 		promptSnippet: grepToolSystemPromptContribution.snippet,
 		parameters: grepSchema,
+		outputSchema: grepOutputSchema,
 		async execute(
 			_toolCallId,
 			{
@@ -184,6 +195,7 @@ export function createGrepToolDefinition(
 						let aborted = false;
 						let killedDueToLimit = false;
 						const outputLines: string[] = [];
+						const files: Static<typeof grepOutputSchema>["files"] = [];
 
 						const cleanup = () => {
 							rl.close();
@@ -232,6 +244,14 @@ export function createGrepToolDefinition(
 							// outputBytes counts a newline after every line; the joined output has one fewer.
 							if (outputBytes - 1 <= DEFAULT_MAX_BYTES) outputLines.push(line);
 							outputBytes += Buffer.byteLength(line, "utf-8") + 1;
+							if (outputBytes - 1 <= DEFAULT_MAX_BYTES) {
+								let file = files.at(-1);
+								if (!file || file.path !== relativePath) {
+									file = { path: relativePath, lines: [] };
+									files.push(file);
+								}
+								file.lines.push({ line: lineNumber, text: truncatedText, match: isMatch });
+							}
 							outputLineCount++;
 						};
 
@@ -284,7 +304,11 @@ export function createGrepToolDefinition(
 							}
 							if (matchCount === 0) {
 								settle(() =>
-									resolve({ content: [{ type: "text", text: "No matches found" }], details: undefined }),
+									resolve({
+										content: [{ type: "text", text: "No matches found" }],
+										details: undefined,
+										structuredContent: { files: [], truncated: false },
+									}),
 								);
 								return;
 							}
@@ -318,6 +342,10 @@ export function createGrepToolDefinition(
 							settle(() =>
 								resolve({
 									content: [{ type: "text", text: output }],
+									structuredContent: {
+										files,
+										truncated: matchLimitReached || truncation.truncated || linesTruncated,
+									},
 									details: Object.keys(details).length > 0 ? details : undefined,
 								}),
 							);

@@ -100,6 +100,32 @@ describe("shell tool background parameter", () => {
 		);
 	}
 
+	it("delivers a bounded output preview once and preserves the full log and exit code", async () => {
+		const background = createBashBackgroundController();
+		const tool = createBashTool(process.cwd(), {
+			background,
+			operations: createLocalShellOperations("test shell", () => ({ shell: process.execPath, args: ["-e"] })),
+		});
+		const result = await tool.execute("preview", {
+			command: `console.log('first' + 'x'.repeat(12000)); console.log('last'); process.exitCode = 7`,
+			background: true,
+			wait_for_result: true,
+		});
+		const path = result.details!.fullOutputPath!;
+		try {
+			await Promise.all(background.requiredResults());
+			const [notice] = background.takeCompleted();
+			expect(notice).toContain(`exit code 7). Log: ${path}`);
+			expect(notice).toContain("[earlier output omitted]");
+			expect(notice).toMatch(/last$/);
+			expect(notice).not.toContain("first");
+			expect(background.takeCompleted()).toEqual([]);
+			expect(await readFile(path, "utf8")).toContain("first");
+		} finally {
+			await rm(path, { force: true });
+		}
+	});
+
 	it("rejects timeouts and unsupported backends instead of running the command in the foreground", async () => {
 		const tool = createBashTool(process.cwd(), {
 			operations: createPlainOperations({ block: () => expect.unreachable("command must not run") }),

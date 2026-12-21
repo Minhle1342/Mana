@@ -30,7 +30,7 @@ export async function writeOutputFile(prefix: string, extension: string, data: s
 /** Open a new output file for a child process to inherit. */
 export async function openOutputFile(prefix: string, extension: string) {
 	const path = createOutputFilePath(prefix, extension);
-	return { path, file: await open(path, "wx", OUTPUT_FILE_MODE) };
+	return { path, file: await open(path, "wx+", OUTPUT_FILE_MODE) };
 }
 
 /** Open a new output file for streamed output. */

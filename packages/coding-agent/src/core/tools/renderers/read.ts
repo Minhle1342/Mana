@@ -24,10 +24,21 @@ interface CompactReadClassification {
 	label: string;
 }
 const COMPACT_RESOURCE_FILE_NAMES = new Set(["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"]);
-type ReadRenderArgs = { path?: string; file_path?: string; offset?: unknown; limit?: unknown };
+type ReadRenderArgs = {
+	path?: string;
+	file_path?: string;
+	offset?: unknown;
+	limit?: unknown;
+	ref?: unknown;
+	symbol?: unknown;
+	symbols?: unknown;
+};
 function styledReadLineRange(args: ReadRenderArgs | undefined, theme: Theme): string {
 	const range = formatReadLineRange(args?.offset, args?.limit);
-	return range ? theme.fg("warning", range) : "";
+	const ref = str(args?.ref);
+	const names = Array.isArray(args?.symbols) ? args.symbols.map(str).join(", ") : str(args?.symbol);
+	const suffix = `${ref ? ` @${ref}` : ""}${names ? ` [${names}]` : ""}${range}`;
+	return suffix ? theme.fg("warning", suffix) : "";
 }
 function formatReadCall(args: ReadRenderArgs | undefined, theme: Theme, cwd: string): string {
 	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, cwd);

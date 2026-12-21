@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- [Codemode](docs/codemode.md#call-tools) calls to `grep` and `find` now return structured results instead of strings. Use `result.files` for grouped matches and context, `result.paths` for file names, and `result.truncated` for either tool. Direct tool calls retain their text output.
+
 ### New Features
 
 - **Isolated subagents.** Configure reusable [Markdown profiles](docs/agents.md#markdown-profiles) and give parallel children [private Git worktrees](docs/agents.md#private-git-worktrees) with non-overlapping file claims.
@@ -21,6 +25,7 @@
 - Added optional `ownedFiles` to Durable and example Process subagents. Opted-in children run in retained detached Git worktrees, and concurrent batches reject overlapping file claims. The coding-agent SDK also exports helpers for creating these worktrees and validating file claims. See [private Git worktrees](docs/agents.md#private-git-worktrees).
 - Added GPT-6.3 Astra to the OpenAI and OpenAI Codex model lists. The OpenAI list also includes three Healthcare configurations and GPT-6.2 Astra for Law for accounts with eligible API access. None of these additions are listed as Azure deployments.
 - Added `/update` to Mana's start screen for global npm installs. It appears only when npm reports a newer stable release, and offers confirmation, verified progress, and an optional restart. Mana shows release notes after an update; `/whatnew` reopens the installed version's notes.
+- `read` can select JavaScript and TypeScript declarations by `symbol` or `symbols` and read text at a local Git `ref` without switching branches.
 
 ### Changed
 
@@ -30,6 +35,7 @@
 - `/agents` previews the selected subagent's status and metadata beside the list, or below it on narrow terminals.
 - Grouped this checkout's `/grill-me` prompt, skill, question picker, and image extension into the local `personal-tools` Pi package.
 - The subagent example now recommends automatic delegation only for parallel batches of at least two independent tasks, unless the user explicitly requests subagents.
+- Background Bash and PowerShell completion notices now include the last 40 lines of local command output (up to 4 KiB) alongside the exit status and full log path.
 
 ### Fixed
 
@@ -49,6 +55,7 @@
 - Fixed spurious collision warnings when a user or project prompt overrides a bundled prompt such as `/init`.
 - Fixed Radius's missing public default by using GLM-5.4. After login, Mana waits for the account catalog and still prefers `balanced` when available.
 - Corrected the npm README to install Mana rather than upstream Pi and explain how to make `mana.cmd` available on Windows.
+- Fixed sessions ending before required background Bash and PowerShell commands launched through Codemode finished.
 
 ### Removed
 

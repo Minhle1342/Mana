@@ -32,6 +32,8 @@ const findSchema = Type.Object({
 	limit: Type.Optional(Type.Number({ description: "Maximum number of results (default: 1000)" })),
 });
 
+const findOutputSchema = Type.Object({ paths: Type.Array(Type.String()), truncated: Type.Boolean() });
+
 export const findToolSystemPromptContribution = {
 	snippet: "Find files by glob pattern (respects .gitignore)",
 	guidelines: [],
@@ -79,6 +81,7 @@ export function createFindToolDefinition(
 		description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
 		promptSnippet: findToolSystemPromptContribution.snippet,
 		parameters: findSchema,
+		outputSchema: findOutputSchema,
 		async execute(
 			_toolCallId,
 			{ pattern, path: searchDir, limit }: { pattern: string; path?: string; limit?: number },
@@ -137,6 +140,7 @@ export function createFindToolDefinition(
 								settle(() =>
 									resolve({
 										content: [{ type: "text", text: "No files found matching pattern" }],
+										structuredContent: { paths: [], truncated: false },
 										details: undefined,
 									}),
 								);
@@ -167,6 +171,10 @@ export function createFindToolDefinition(
 							settle(() =>
 								resolve({
 									content: [{ type: "text", text: resultOutput }],
+									structuredContent: {
+										paths: relativized.slice(0, truncation.outputLines),
+										truncated: resultLimitReached || truncation.truncated,
+									},
 									details: Object.keys(details).length > 0 ? details : undefined,
 								}),
 							);
@@ -312,6 +320,7 @@ export function createFindToolDefinition(
 								settle(() =>
 									resolve({
 										content: [{ type: "text", text: "No files found matching pattern" }],
+										structuredContent: { paths: [], truncated: false },
 										details: undefined,
 									}),
 								);
@@ -344,6 +353,10 @@ export function createFindToolDefinition(
 							settle(() =>
 								resolve({
 									content: [{ type: "text", text: resultOutput }],
+									structuredContent: {
+										paths: storedResults.slice(0, truncation.outputLines),
+										truncated: resultLimitReached || truncation.truncated,
+									},
 									details: Object.keys(details).length > 0 ? details : undefined,
 								}),
 							);

@@ -1,18 +1,35 @@
+import { execFile } from "node:child_process";
+import { isAbsolute, relative, sep } from "node:path";
 import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
 import { constants } from "fs";
 import { access as fsAccess, open as fsOpen, readFile as fsReadFile } from "fs/promises";
 import { type Static, Type } from "typebox";
-import { TextDecoder } from "util";
+import { promisify, TextDecoder } from "util";
 import { processImage } from "../../utils/image-process.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
-import { resolveReadPathAsync } from "./path-utils.ts";
+import { resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
+import { readSymbols } from "./read-symbols.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
 const readSchema = Type.Object({
 	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
+	symbol: Type.Optional(
+		Type.String({ description: "JS/TS declaration or member, e.g. MyClass.run. Omit offset and limit." }),
+	),
+	symbols: Type.Optional(
+		Type.Array(Type.String(), {
+			minItems: 1,
+			description: "Multiple JS/TS names instead of symbol. Returns original line ranges.",
+		}),
+	),
+	ref: Type.Optional(
+		Type.String({
+			description: "Read text from a local Git commit, branch or tag (e.g. HEAD~1), not the working tree.",
+		}),
+	),
 	offset: Type.Optional(Type.Number({ description: "Line number to start reading from (1-indexed)" })),
 	limit: Type.Optional(Type.Number({ description: "Maximum number of lines to read" })),
 });
@@ -226,6 +243,37 @@ async function selectLinesFromStream(
 	return { totalFileLines: line + 1, truncation, firstLineBytes };
 }
 
+const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+const runGit = promisify(execFile);
+
+async function readGitFile(cwd: string, absolutePath: string, ref: string, signal?: AbortSignal): Promise<Buffer> {
+	const path = relative(cwd, absolutePath).split(sep).join("/");
+	if (!ref.trim() || ref.startsWith("-") || ref.includes(":") || isAbsolute(path))
+		throw new Error("Invalid Git ref or path");
+	const options = { cwd, signal, windowsHide: true, maxBuffer: MAX_SOURCE_BYTES };
+	const commit = await runGit("git", ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], options);
+	const { stdout } = await runGit("git", ["cat-file", "blob", "--", `${commit.stdout.trim()}:./${path}`], {
+		...options,
+		encoding: "buffer",
+	});
+	if (stdout.includes(0)) throw new Error("Git ref reads support text files only");
+	return stdout;
+}
+
+async function readSymbolSource(ops: ReadOperations, path: string, signal?: AbortSignal): Promise<Buffer> {
+	const chunks = ops.createReadStream ? ops.createReadStream(path, { signal }) : [await ops.readFile(path)];
+	const buffers: Uint8Array[] = [];
+	let size = 0;
+	for await (const chunk of chunks) {
+		signal?.throwIfAborted();
+		size += chunk.length;
+		if (size > MAX_SOURCE_BYTES)
+			throw new Error("Symbol reads support files up to 4 MiB. Use offset and limit instead.");
+		buffers.push(chunk);
+	}
+	return Buffer.concat(buffers);
+}
+
 export function createReadToolDefinition(
 	cwd: string,
 	options?: ReadToolOptions,
@@ -244,7 +292,7 @@ export function createReadToolDefinition(
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(
 			_toolCallId,
-			{ path, offset, limit }: { path: string; offset?: number; limit?: number },
+			{ path, offset, limit, symbol, symbols, ref }: ReadToolInput,
 			signal?: AbortSignal,
 			_onUpdate?,
 			ctx?: ExtensionContext,
@@ -264,15 +312,37 @@ export function createReadToolDefinition(
 
 					(async () => {
 						try {
-							const absolutePath = await resolveReadPathAsync(path, ctx?.cwd || cwd);
+							if (symbol !== undefined && symbols !== undefined)
+								throw new Error("Use either symbol or symbols, not both");
+							const names = symbol === undefined ? symbols : [symbol];
+							if (names && (offset !== undefined || limit !== undefined))
+								throw new Error("Symbol reads cannot use offset or limit");
+							const root = ctx?.cwd || cwd;
+							const absolutePath =
+								ref === undefined ? await resolveReadPathAsync(path, root) : resolveToCwd(path, root);
 							if (aborted) return;
-							// Check if file exists and is readable.
-							await ops.access(absolutePath);
-							if (aborted) return;
-							const mimeType = ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
+							let revision: Buffer | undefined;
+							let mimeType: string | null | undefined;
+							if (ref !== undefined) {
+								if (options?.operations) throw new Error("Git ref reads require the local read backend");
+								revision = await readGitFile(root, absolutePath, ref, signal);
+							} else {
+								await ops.access(absolutePath);
+								if (aborted) return;
+								mimeType = await ops.detectImageMimeType?.(absolutePath);
+							}
 							let content: (TextContent | ImageContent)[];
 							let details: ReadToolDetails | undefined;
-							if (mimeType) {
+							if (names) {
+								if (mimeType) throw new Error("Cannot read symbols from an image");
+								const source = revision ?? (await readSymbolSource(ops, absolutePath, signal));
+								const result = truncateHead(readSymbols(path, source.toString("utf8"), names));
+								const notice = result.truncated
+									? "\n\n[Symbol output truncated. Request fewer symbols or use offset and limit without symbols.]"
+									: "";
+								content = [{ type: "text", text: result.content + notice }];
+								if (result.truncated) details = { truncation: result };
+							} else if (mimeType) {
 								// Read image as binary.
 								const buffer = await ops.readFile(absolutePath);
 								const processed = await processImage(buffer, mimeType, {
@@ -298,14 +368,14 @@ export function createReadToolDefinition(
 								const startLine = offset ? Math.max(0, offset - 1) : 0;
 								const startLineDisplay = startLine + 1;
 								const { totalFileLines, truncation, firstLineBytes } =
-									ops.createReadStream && isStreamableRange(offset, limit)
+									!revision && ops.createReadStream && isStreamableRange(offset, limit)
 										? await selectLinesFromStream(
 												ops.createReadStream(absolutePath, { signal }),
 												startLine,
 												limit,
 												signal,
 											)
-										: selectLinesFromBuffer(await ops.readFile(absolutePath), startLine, limit);
+										: selectLinesFromBuffer(revision ?? (await ops.readFile(absolutePath)), startLine, limit);
 								if (aborted) return;
 								// Check if offset is out of bounds.
 								if (startLine >= totalFileLines) {
@@ -318,7 +388,7 @@ export function createReadToolDefinition(
 								if (truncation.firstLineExceedsLimit) {
 									// First line alone exceeds the byte limit. Point the model at a bash fallback.
 									const firstLineSize = formatSize(firstLineBytes);
-									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${path} | head -c ${DEFAULT_MAX_BYTES}]`;
+									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit.${revision ? "" : ` Use bash: sed -n '${startLineDisplay}p' ${path} | head -c ${DEFAULT_MAX_BYTES}`}]`;
 									details = { truncation };
 								} else if (truncation.truncated) {
 									// Truncation occurred. Build an actionable continuation notice.
